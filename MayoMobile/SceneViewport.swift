@@ -36,7 +36,7 @@ final class ViewerEngine: ObservableObject {
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
         key.light?.intensity = 780
-        key.eulerAngles = SCNVector3(-CGFloat.pi / 3.2, CGFloat.pi / 4, 0)
+        key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
         scene.rootNode.addChildNode(key)
 
         let fill = SCNNode()
@@ -44,7 +44,7 @@ final class ViewerEngine: ObservableObject {
         fill.light?.type = .directional
         fill.light?.color = UIColor(white: 0.85, alpha: 1)
         fill.light?.intensity = 320
-        fill.eulerAngles = SCNVector3(-CGFloat.pi / 5, -CGFloat.pi * 0.75, 0)
+        fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
         scene.rootNode.addChildNode(fill)
 
         scene.background.contents = UIColor.white
@@ -121,11 +121,15 @@ final class ViewerEngine: ObservableObject {
         lineMaterial.diffuse.contents = UIColor(white: 0.22, alpha: 1)
         lineMaterial.writesToDepthBuffer = true
 
+        var targets: [SCNNode] = []
         contentRoot.enumerateHierarchy { node, _ in
-            guard let geometry = node.geometry, node !== contentRoot else { return }
+            if node.geometry != nil { targets.append(node) }
+        }
+        for node in targets {
+            guard let geometry = (node.geometry?.copy() as? SCNGeometry) else { continue }
+            geometry.materials = [lineMaterial]
             let copy = SCNNode(geometry: geometry)
             copy.name = (node.name ?? "edge") + "-edge"
-            copy.geometry?.materials = [lineMaterial]
             copy.scale = SCNVector3(1.0004, 1.0004, 1.0004) // 轻微外扩，避免和实体 z-fighting
             node.addChildNode(copy)
             edgeNodes.append(copy)
