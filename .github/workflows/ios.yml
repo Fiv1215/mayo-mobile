@@ -1,0 +1,53 @@
+name: build-ipa
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app || sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Archive (unsigned)
+        run: |
+          xcodebuild \
+            -project MayoMobile.xcodeproj \
+            -scheme MayoMobile \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/MayoMobile.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Package unsigned ipa
+        run: |
+          set -e
+          ls -la build/MayoMobile.xcarchive/Products/Applications
+          mkdir -p build/Payload
+          cp -R build/MayoMobile.xcarchive/Products/Applications/MayoMobile.app build/Payload/
+          cd build
+          zip -qry MayoMobile-unsigned.ipa Payload
+          ls -lh MayoMobile-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MayoMobile-unsigned-ipa
+          path: build/MayoMobile-unsigned.ipa
+          retention-days: 7
