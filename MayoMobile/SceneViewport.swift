@@ -37,14 +37,14 @@ final class ViewerEngine: ObservableObject {
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.55, alpha: 1)
+        ambient.light?.color = UIColor(white: 0.42, alpha: 1)
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 880
+        key.light?.intensity = 980
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
         scene.rootNode.addChildNode(key)
 
@@ -52,11 +52,11 @@ final class ViewerEngine: ObservableObject {
         fill.light = SCNLight()
         fill.light?.type = .directional
         fill.light?.color = UIColor(white: 0.9, alpha: 1)
-        fill.light?.intensity = 330
+        fill.light?.intensity = 260
         fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
         scene.rootNode.addChildNode(fill)
 
-        scene.background.contents = UIColor.white
+        scene.background.contents = UIColor(white: 0.945, alpha: 1)
         updateCamera()
     }
 
@@ -84,7 +84,7 @@ final class ViewerEngine: ObservableObject {
     func load(mesh: ConvertedMesh, showEdges: Bool) {
         loadError = nil
         resetContent()
-        creaseEdges = MeshFactory.edges(from: mesh)
+        creaseEdges = mesh.edgePositions.isEmpty ? MeshFactory.edges(from: mesh) : MeshFactory.lines(from: mesh.edgePositions)
 
         let node = SCNNode(geometry: MeshFactory.geometry(from: mesh))
         node.name = "实体"
@@ -151,7 +151,7 @@ final class ViewerEngine: ObservableObject {
         if let geometry = creaseEdges {
             let material = SCNMaterial()
             material.lightingModel = .constant
-            material.diffuse.contents = UIColor(white: 0.25, alpha: 1)
+            material.diffuse.contents = UIColor(white: 0.30, alpha: 1)
             material.writesToDepthBuffer = true
             geometry.materials = [material]
 
@@ -261,8 +261,8 @@ final class ViewerEngine: ObservableObject {
 
     /// 单指拖 = 绕模型转
     func orbit(dx: Float, dy: Float) {
-        yaw -= dx * 0.0062
-        pitch = min(max(pitch - dy * 0.0062, -1.45), 1.45)
+        yaw += dx * 0.0062
+        pitch = min(max(pitch + dy * 0.0062, -1.45), 1.45)
         updateCamera()
     }
 
@@ -397,7 +397,7 @@ struct SceneViewport: UIViewRepresentable {
         view.engine = engine
         view.scene = engine.scene
         view.pointOfView = engine.cameraNode
-        view.backgroundColor = .white
+        view.backgroundColor = UIColor(white: 0.945, alpha: 1)
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.antialiasingMode = settings.antialias4x ? .multisampling4X : .none

@@ -11,6 +11,8 @@ struct ConvertedMesh {
     let faces: Int
     let triangles: Int
     let milliseconds: Int
+    /// B-rep 面边界折线，成对的顶点坐标（x,y,z, x,y,z…），用来画 CAD 那种棱线
+    var edgePositions: [Float] = []
 }
 
 enum StepMeshError: LocalizedError {
@@ -116,6 +118,8 @@ final class StepMesher: NSObject, ObservableObject {
         let milliseconds: Int?
         let positionsLength: Int?
         let indicesLength: Int?
+        let edgesLength: Int?
+        let edgeVertices: Int?
         let error: String?
         let stage: String?
     }
@@ -155,6 +159,8 @@ final class StepMesher: NSObject, ObservableObject {
         status = "传输网格…"
         let posB64 = try await pull(view, which: "p", total: positionChars)
         let idxB64 = try await pull(view, which: "i", total: indexChars)
+        let edgeChars = meta.edgesLength ?? 0
+        let edgeB64 = edgeChars > 0 ? try await pull(view, which: "e", total: edgeChars) : ""
 
         _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:])
 
@@ -171,12 +177,19 @@ final class StepMesher: NSObject, ObservableObject {
             throw StepMeshError.engine("网格为空（\(meta.faces ?? 0) 个面）。")
         }
 
+        var edges = [Float]()
+        if let edgeData = Data(base64Encoded: edgeB64), !edgeData.isEmpty {
+            edges = [Float](repeating: 0, count: edgeData.count / 4)
+            _ = edges.withUnsafeMutableBytes { edgeData.copyBytes(to: $0) }
+        }
+
         let mesh = ConvertedMesh(
             positions: positions,
             indices: indices,
             faces: meta.faces ?? 0,
             triangles: indices.count / 3,
-            milliseconds: meta.milliseconds ?? 0
+            milliseconds: meta.milliseconds ?? 0,
+            edgePositions: edges
         )
         MeshCache.save(mesh, for: url)
         status = ""
@@ -311,7 +324,7 @@ extension StepMesher: WKNavigationDelegate {
 // MARK: - 三角网格缓存：转一次，之后秒开
 
 enum MeshCache {
-    private static let magic = Array("MAYOMESH".utf8)
+    private static let magic = Array("MAYOMSG2".utf8)
 
     static func cacheURL(for model: URL) -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -319,32 +332,43 @@ enum MeshCache {
     }
 
     static func load(for model: URL) -> ConvertedMesh? {
-        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 24 else { return nil }
+        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 28 else { return nil }
         guard Array(data.prefix(8)) == magic else { return nil }
 
-        var fields = [UInt32](repeating: 0, count: 4)
-        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<24) }
+        var fields = [UInt32](repeating: 0, count: 5)
+        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<28) }
         let faces = Int(fields[0]), triangles = Int(fields[1])
-        let vertexCount = Int(fields[2]), indexCount = Int(fields[3])
+        let vertexCount = Int(fields[2]), indexCount = Int(fields[3]), edgeVertexCount = Int(fields[4])
         guard vertexCount > 0, indexCount > 0 else { return nil }
 
-        let expected = 24 + vertexCount * 12 + indexCount * 4
+        let positionEnd = 28 + vertexCount * 12
+        let indexEnd = positionEnd + indexCount * 4
+        let expected = indexEnd + edgeVertexCount * 12
         guard data.count == expected else { return nil }
 
         var positions = [Float](repeating: 0, count: vertexCount * 3)
         var indices = [UInt32](repeating: 0, count: indexCount)
-        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 24..<(24 + vertexCount * 12)) }
-        _ = indices.withUnsafeMutableBytes { data.copyBytes(to: $0, from: (24 + vertexCount * 12)..<expected) }
+        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 28..<positionEnd) }
+        _ = indices.withUnsafeMutableBytes { data.copyBytes(to: $0, from: positionEnd..<indexEnd) }
 
-        return ConvertedMesh(positions: positions, indices: indices, faces: faces, triangles: triangles, milliseconds: 0)
+        var edges = [Float]()
+        if edgeVertexCount > 0 {
+            edges = [Float](repeating: 0, count: edgeVertexCount * 3)
+            _ = edges.withUnsafeMutableBytes { data.copyBytes(to: $0, from: indexEnd..<expected) }
+        }
+
+        return ConvertedMesh(positions: positions, indices: indices, faces: faces,
+                             triangles: triangles, milliseconds: 0, edgePositions: edges)
     }
 
     static func save(_ mesh: ConvertedMesh, for model: URL) {
         var data = Data(magic)
-        let fields = [UInt32(mesh.faces), UInt32(mesh.triangles), UInt32(mesh.positions.count / 3), UInt32(mesh.indices.count)]
+        let fields = [UInt32(mesh.faces), UInt32(mesh.triangles), UInt32(mesh.positions.count / 3),
+                      UInt32(mesh.indices.count), UInt32(mesh.edgePositions.count / 3)]
         data.append(fields.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.positions.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.indices.withUnsafeBufferPointer { Data(buffer: $0) })
+        data.append(mesh.edgePositions.withUnsafeBufferPointer { Data(buffer: $0) })
         try? data.write(to: cacheURL(for: model), options: .atomic)
     }
 
@@ -526,7 +550,50 @@ enum MeshFactory {
         var crease: Bool
     }
 
-    /// 从三角网格里提取「折角边」和「边界边」，组成一套独立的线几何。
+    /// 直接把 OCCT 给的「面边界折线」做成线几何，稍微沿中心放大一点，避免和实体表面打架
+    static func lines(from edges: [Float]) -> SCNGeometry? {
+        guard edges.count >= 6 else { return nil }
+
+        var minV = (Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude)
+        var maxV = (-Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude)
+        var i = 0
+        while i + 2 < edges.count {
+            let x = edges[i], y = edges[i + 1], z = edges[i + 2]
+            minV = (Swift.min(minV.0, x), Swift.min(minV.1, y), Swift.min(minV.2, z))
+            maxV = (Swift.max(maxV.0, x), Swift.max(maxV.1, y), Swift.max(maxV.2, z))
+            i += 3
+        }
+        let center = ((minV.0 + maxV.0) / 2, (minV.1 + maxV.1) / 2, (minV.2 + maxV.2) / 2)
+        let grow: Float = 1.0016
+
+        var positions = [Float](repeating: 0, count: edges.count)
+        i = 0
+        while i < edges.count {
+            positions[i] = center.0 + (edges[i] - center.0) * grow
+            positions[i + 1] = center.1 + (edges[i + 1] - center.1) * grow
+            positions[i + 2] = center.2 + (edges[i + 2] - center.2) * grow
+            i += 3
+        }
+
+        var indices = [Int32](repeating: 0, count: positions.count / 3)
+        for k in 0..<indices.count { indices[k] = Int32(k) }
+
+        let data = positions.withUnsafeBufferPointer { Data(buffer: $0) }
+        let source = SCNGeometrySource(
+            data: data,
+            semantic: .vertex,
+            vectorCount: positions.count / 3,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: MemoryLayout<Float>.size,
+            dataOffset: 0,
+            dataStride: MemoryLayout<Float>.size * 3
+        )
+        let element = SCNGeometryElement(indices: indices, primitiveType: .line)
+        return SCNGeometry(sources: [source], elements: [element])
+    }
+
+    /// 兜底：从三角网格里提取折角边（没有 B-rep 边界数据时用）。
     /// 曲面内部不再画三角网，看见的就只有零件本来的结构棱。
     static func edges(from mesh: ConvertedMesh) -> SCNGeometry? {
         let vertexCount = mesh.positions.count / 3

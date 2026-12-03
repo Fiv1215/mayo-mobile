@@ -7,6 +7,7 @@
   var stage = "boot";
   var positionsBase64 = "";
   var indicesBase64 = "";
+  var edgesBase64 = "";
 
   function base64ToBytes(b64) {
     var bin = atob(b64);
@@ -73,7 +74,7 @@
     return n;
   }
 
-  function extract(oc, shape, tolerance) {
+  function extract(oc, shape, tolerance, wantEdges) {
     new oc.BRepMesh_IncrementalMesh_2(shape, tolerance, false, 0.5, true);
 
     var explorer = new oc.TopExp_Explorer_2(
@@ -85,6 +86,7 @@
 
     var positions = [];
     var indices = [];
+    var edgePositions = [];
     var base = 0;
     var faces = 0;
 
@@ -120,10 +122,37 @@
           indices.push(i1, i2, i3);
         }
       }
+      // 一张面内部只被一个三角面用到的边，就是这张面的边界 —— 也就是 CAD 里的棱
+      if (wantEdges) {
+        var usage = new Map();
+        var triStart = indices.length - nbTris * 3;
+        for (var e = 0; e < nbTris; e++) {
+          var a = indices[triStart + e * 3] - base;
+          var b = indices[triStart + e * 3 + 1] - base;
+          var c = indices[triStart + e * 3 + 2] - base;
+          var pairs = [[a, b], [b, c], [c, a]];
+          for (var q = 0; q < 3; q++) {
+            var p1 = pairs[q][0], p2 = pairs[q][1];
+            var key = p1 < p2 ? p1 * nbNodes + p2 : p2 * nbNodes + p1;
+            usage.set(key, (usage.get(key) || 0) + 1);
+          }
+        }
+        usage.forEach(function (count, key) {
+          if (count !== 1) return;
+          var left = Math.floor(key / nbNodes);
+          var right = key % nbNodes;
+          var o1 = (base + left) * 3, o2 = (base + right) * 3;
+          edgePositions.push(
+            positions[o1], positions[o1 + 1], positions[o1 + 2],
+            positions[o2], positions[o2 + 1], positions[o2 + 2]
+          );
+        });
+      }
+
       base += nbNodes;
     }
 
-    return { positions: positions, indices: indices, faces: faces };
+    return { positions: positions, indices: indices, faces: faces, edges: edgePositions };
   }
 
   window.mayoBegin = async function (inputBase64, userTolerance) {
@@ -168,7 +197,9 @@
       }
 
       stage = "mesh";
-      var result = extract(oc, shape, tolerance);
+      var faceCountTotal = faceCount;
+      var wantEdges = faceCountTotal <= 4000;
+      var result = extract(oc, shape, tolerance, wantEdges);
       var triangles = result.indices.length / 3;
       var retried = false;
 
@@ -176,7 +207,7 @@
       var guard = 0;
       while (triangles > 500000 && guard < 2) {
         tolerance *= 1.8;
-        result = extract(oc, shape, tolerance);
+        result = extract(oc, shape, tolerance, wantEdges);
         triangles = result.indices.length / 3;
         retried = true;
         guard++;
@@ -189,8 +220,10 @@
       stage = "encode";
       var posArray = new Float32Array(result.positions);
       var idxArray = new Uint32Array(result.indices);
+      var edgeArray = new Float32Array(result.edges || []);
       positionsBase64 = bytesToBase64(new Uint8Array(posArray.buffer));
       indicesBase64 = bytesToBase64(new Uint8Array(idxArray.buffer));
+      edgesBase64 = bytesToBase64(new Uint8Array(edgeArray.buffer));
 
       try { reader.delete(); } catch (e) {}
       try { oc.FS.unlink("/in.step"); } catch (e) {}
@@ -208,24 +241,28 @@
         diagonal: diagonal,
         milliseconds: Math.round(elapsed),
         positionsLength: positionsBase64.length,
-        indicesLength: indicesBase64.length
+        indicesLength: indicesBase64.length,
+        edgesLength: edgesBase64.length,
+        edgeVertices: edgeArray.length / 3
       });
     } catch (e) {
       positionsBase64 = "";
       indicesBase64 = "";
+      edgesBase64 = "";
       var message = (e && e.message) ? e.message : String(e);
       return JSON.stringify({ ok: false, stage: stage, error: message });
     }
   };
 
   window.mayoChunk = function (which, start, length) {
-    var source = which === "i" ? indicesBase64 : positionsBase64;
+    var source = which === "e" ? edgesBase64 : (which === "i" ? indicesBase64 : positionsBase64);
     return source.slice(start, start + length);
   };
 
   window.mayoEnd = function () {
     positionsBase64 = "";
     indicesBase64 = "";
+    edgesBase64 = "";
     stage = "idle";
     return "ok";
   };
