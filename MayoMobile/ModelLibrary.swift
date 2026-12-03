@@ -58,6 +58,16 @@ final class ModelLibrary: ObservableObject {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
 
+        let ext = source.pathExtension.lowercased()
+        guard Self.supported.contains(ext) else {
+            if ["step", "stp"].contains(ext) {
+                lastError = "iOS 端没有 B-rep 内核，无法直接解析 STEP。请用桌面版 Mayo 打开该文件，选择「文件 → 导出三维模型」导出为 STL 或 USDZ，再在这里导入。"
+            } else {
+                lastError = "暂不支持 .\(ext) 格式。支持 STL / OBJ / PLY / USDZ / DAE。"
+            }
+            return nil
+        }
+
         let dest = documents.appendingPathComponent(source.lastPathComponent)
         do {
             if FileManager.default.fileExists(atPath: dest.path) {
