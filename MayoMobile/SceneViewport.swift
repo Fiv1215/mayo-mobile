@@ -390,6 +390,20 @@ final class ViewerEngine: ObservableObject {
 
 final class OrbitSCNView: SCNView {
     weak var engine: ViewerEngine?
+    /// 渲染分辨率倍数（1.3 / 1.5 就是超采样，配合 4× MSAA 达到更高观感）
+    var supersample: CGFloat = 1.0 {
+        didSet { if supersample != oldValue { applyScale() } }
+    }
+
+    private func applyScale() {
+        let desired = UIScreen.main.scale * supersample
+        if abs(layer.contentsScale - desired) > 0.001 { layer.contentsScale = desired }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyScale()
+    }
 
     override init(frame: CGRect, options: [String: Any]? = nil) {
         super.init(frame: frame, options: options)
@@ -461,12 +475,16 @@ extension OrbitSCNView: UIGestureRecognizerDelegate {
 // MARK: - SwiftUI 桥接
 
 struct SceneViewport: UIViewRepresentable {
+    /// SceneKit 只有 2×/4× MSAA，更高的档位用「4× MSAA + 超采样」叠出来
     static func antialiasing(for level: Int) -> SCNAntialiasingMode {
+        level >= 4 ? .multisampling4X : .none
+    }
+
+    static func supersample(for level: Int) -> CGFloat {
         switch level {
-        case 16: return .multisampling16X
-        case 8: return .multisampling8X
-        case 4: return .multisampling4X
-        default: return .none
+        case 16: return 1.5
+        case 8: return 1.3
+        default: return 1.0
         }
     }
 
@@ -482,6 +500,7 @@ struct SceneViewport: UIViewRepresentable {
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.antialiasingMode = Self.antialiasing(for: settings.aaLevel)
+        view.supersample = Self.supersample(for: settings.aaLevel)
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.rendersContinuously = false
         view.isPlaying = false
@@ -492,6 +511,7 @@ struct SceneViewport: UIViewRepresentable {
         view.engine = engine
         engine.updateViewportSize(view.bounds.size)
         view.antialiasingMode = Self.antialiasing(for: settings.aaLevel)
+        view.supersample = Self.supersample(for: settings.aaLevel)
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.pointOfView = engine.cameraNode
     }
