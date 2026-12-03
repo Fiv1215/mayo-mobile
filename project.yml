@@ -8,7 +8,7 @@ options:
 settings:
   base:
     MARKETING_VERSION: "1.2"
-    CURRENT_PROJECT_VERSION: "6"
+    CURRENT_PROJECT_VERSION: "7"
     SWIFT_VERSION: "5.9"
     GENERATE_INFOPLIST_FILE: NO
     ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -38,7 +38,7 @@ targets:
       properties:
         CFBundleDisplayName: Mayo
         CFBundleShortVersionString: "1.2"
-        CFBundleVersion: "6"
+        CFBundleVersion: "7"
         UILaunchScreen:
           UIImageName: LaunchMark
           UIImageRespectsSafeAreaInsets: true

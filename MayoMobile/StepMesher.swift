@@ -515,4 +515,144 @@ enum MeshFactory {
         }
         return normals
     }
+
+    // MARK: - 折角棱线：只在真正的折边处画线
+
+    private struct EdgeInfo {
+        var nx: Float
+        var ny: Float
+        var nz: Float
+        var count: Int32
+        var crease: Bool
+    }
+
+    /// 从三角网格里提取「折角边」和「边界边」，组成一套独立的线几何。
+    /// 曲面内部不再画三角网，看见的就只有零件本来的结构棱。
+    static func edges(from mesh: ConvertedMesh) -> SCNGeometry? {
+        let vertexCount = mesh.positions.count / 3
+        let triangleCount = mesh.indices.count / 3
+        guard vertexCount > 2, triangleCount > 0, triangleCount <= 400_000 else { return nil }
+
+        let positions = mesh.positions
+        let indices = mesh.indices
+
+        var minV = (Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude)
+        var maxV = (-Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude)
+        for v in 0..<vertexCount {
+            let x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2]
+            minV = (Swift.min(minV.0, x), Swift.min(minV.1, y), Swift.min(minV.2, z))
+            maxV = (Swift.max(maxV.0, x), Swift.max(maxV.1, y), Swift.max(maxV.2, z))
+        }
+        let dx = Double(maxV.0) - Double(minV.0)
+        let dy = Double(maxV.1) - Double(minV.1)
+        let dz = Double(maxV.2) - Double(minV.2)
+        let diagonal = (dx * dx + dy * dy + dz * dz).squareRoot()
+        let keyScale = 1e5 / Swift.max(diagonal, 1e-6)
+
+        // 顶点按位置去重，跨曲面的同一条棱才能对上
+        var seen = [PosKey: Int32](minimumCapacity: vertexCount / 2)
+        var remap = [Int32](repeating: 0, count: vertexCount)
+        var uniquePositions = [Float]()
+        uniquePositions.reserveCapacity(vertexCount * 3)
+
+        for v in 0..<vertexCount {
+            let key = PosKey(
+                x: Int32((Double(positions[v * 3]) * keyScale).rounded()),
+                y: Int32((Double(positions[v * 3 + 1]) * keyScale).rounded()),
+                z: Int32((Double(positions[v * 3 + 2]) * keyScale).rounded())
+            )
+            if let existing = seen[key] {
+                remap[v] = existing
+            } else {
+                let index = Int32(uniquePositions.count / 3)
+                seen[key] = index
+                remap[v] = index
+                uniquePositions.append(positions[v * 3])
+                uniquePositions.append(positions[v * 3 + 1])
+                uniquePositions.append(positions[v * 3 + 2])
+            }
+        }
+
+        var edges = [UInt64: EdgeInfo](minimumCapacity: triangleCount * 3)
+        let creaseCosine: Float = 0.906   // 约 25°，超过就是折角
+
+        for t in 0..<triangleCount {
+            let ia = Int(indices[t * 3]), ib = Int(indices[t * 3 + 1]), ic = Int(indices[t * 3 + 2])
+            guard ia < vertexCount, ib < vertexCount, ic < vertexCount else { continue }
+            let a = ia * 3, b = ib * 3, c = ic * 3
+
+            let ux = positions[b] - positions[a]
+            let uy = positions[b + 1] - positions[a + 1]
+            let uz = positions[b + 2] - positions[a + 2]
+            let vx = positions[c] - positions[a]
+            let vy = positions[c + 1] - positions[a + 1]
+            let vz = positions[c + 2] - positions[a + 2]
+
+            var nx = uy * vz - uz * vy
+            var ny = uz * vx - ux * vz
+            var nz = ux * vy - uy * vx
+            let length = (nx * nx + ny * ny + nz * nz).squareRoot()
+            guard length > 1e-12 else { continue }
+            nx /= length; ny /= length; nz /= length
+
+            let verts = [remap[ia], remap[ib], remap[ic]]
+            for k in 0..<3 {
+                let left = verts[k], right = verts[(k + 1) % 3]
+                let lo = UInt32(min(left, right)), hi = UInt32(max(left, right))
+                let key = (UInt64(lo) << 32) | UInt64(hi)
+
+                if var info = edges[key] {
+                    let dot = info.nx * nx + info.ny * ny + info.nz * nz
+                    if dot < creaseCosine { info.crease = true }
+                    info.count += 1
+                    edges[key] = info
+                } else {
+                    edges[key] = EdgeInfo(nx: nx, ny: ny, nz: nz, count: 1, crease: false)
+                }
+            }
+        }
+
+        var linePositions = [Float]()
+        var lineIndices = [Int32]()
+        linePositions.reserveCapacity(edges.count * 3)
+        lineIndices.reserveCapacity(edges.count * 2)
+
+        var cursor: Int32 = 0
+        for (key, info) in edges where info.count == 1 || info.crease {
+            let lo = Int32(truncatingIfNeeded: key >> 32) * 3
+            let hi = Int32(truncatingIfNeeded: key & 0xFFFF_FFFF) * 3
+            guard Int(lo) + 2 < uniquePositions.count, Int(hi) + 2 < uniquePositions.count else { continue }
+
+            linePositions.append(uniquePositions[Int(lo)])
+            linePositions.append(uniquePositions[Int(lo + 1)])
+            linePositions.append(uniquePositions[Int(lo + 2)])
+            linePositions.append(uniquePositions[Int(hi)])
+            linePositions.append(uniquePositions[Int(hi + 1)])
+            linePositions.append(uniquePositions[Int(hi + 2)])
+
+            lineIndices.append(cursor)
+            lineIndices.append(cursor + 1)
+            cursor += 2
+        }
+
+        guard lineIndices.count >= 2 else { return nil }
+
+        let data = linePositions.withUnsafeBufferPointer { Data(buffer: $0) }
+        let source = SCNGeometrySource(
+            data: data,
+            semantic: .vertex,
+            vectorCount: linePositions.count / 3,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: MemoryLayout<Float>.size,
+            dataOffset: 0,
+            dataStride: MemoryLayout<Float>.size * 3
+        )
+        let element = SCNGeometryElement(indices: lineIndices, primitiveType: .line)
+        element.pointSize = 1
+        element.minimumPointScreenSpaceRadius = 0.7
+        element.maximumPointScreenSpaceRadius = 2
+
+        return SCNGeometry(sources: [source], elements: [element])
+    }
 }

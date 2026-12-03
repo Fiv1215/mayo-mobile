@@ -3,60 +3,68 @@ import SceneKit
 import ModelIO
 import SceneKit.ModelIO
 
-/// 三维视口的引擎层：负责装载 STL / OBJ / USDZ / DAE、生成网格地面与描边、以及标准视图切换。
+/// 三维视口的引擎层：负责装载模型、相机轨道/平移/缩放手势、棱线显示与标准视图。
 final class ViewerEngine: ObservableObject {
     let scene = SCNScene()
     let contentRoot = SCNNode()
+    let edgeRoot = SCNNode()
     let cameraNode = SCNNode()
 
     @Published private(set) var nodeNames: [String] = []
     @Published private(set) var loadError: String?
 
+    // 相机用「轨道参数」维护，手势与预置视图都改这几个量，避免直接摆机位产生的别扭感
+    private var center = SCNVector3Zero
+    private var distance: Float = 240
+    private var yaw: Float = 0.62
+    private var pitch: Float = 0.42
+    private var modelRadius: Float = 100
+
     private var edgeNodes: [SCNNode] = []
+    private var creaseEdges: SCNGeometry?
 
     init() {
         scene.rootNode.addChildNode(contentRoot)
+        scene.rootNode.addChildNode(edgeRoot)
 
         let camera = SCNCamera()
         camera.fieldOfView = 32
         camera.automaticallyAdjustsZRange = true
         camera.wantsHDR = false
         cameraNode.camera = camera
-        cameraNode.position = SCNVector3(0, 0, 220)
         scene.rootNode.addChildNode(cameraNode)
 
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.52, alpha: 1)
+        ambient.light?.color = UIColor(white: 0.55, alpha: 1)
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 900
+        key.light?.intensity = 880
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
         scene.rootNode.addChildNode(key)
 
         let fill = SCNNode()
         fill.light = SCNLight()
         fill.light?.type = .directional
-        fill.light?.color = UIColor(white: 0.85, alpha: 1)
-        fill.light?.intensity = 360
+        fill.light?.color = UIColor(white: 0.9, alpha: 1)
+        fill.light?.intensity = 330
         fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
         scene.rootNode.addChildNode(fill)
 
         scene.background.contents = UIColor.white
+        updateCamera()
     }
 
     // MARK: - 装载
 
     func load(url: URL, showEdges: Bool) {
         loadError = nil
-        contentRoot.childNodes.forEach { $0.removeFromParentNode() }
-        edgeNodes.removeAll()
-
+        resetContent()
         do {
             let root = try Self.makeSceneRoot(url: url)
             for child in root.childNodes {
@@ -75,8 +83,8 @@ final class ViewerEngine: ObservableObject {
     /// STEP 转换出来的三角网格直接喂给 SceneKit
     func load(mesh: ConvertedMesh, showEdges: Bool) {
         loadError = nil
-        contentRoot.childNodes.forEach { $0.removeFromParentNode() }
-        edgeNodes.removeAll()
+        resetContent()
+        creaseEdges = MeshFactory.edges(from: mesh)
 
         let node = SCNNode(geometry: MeshFactory.geometry(from: mesh))
         node.name = "实体"
@@ -91,10 +99,15 @@ final class ViewerEngine: ObservableObject {
         loadError = message
     }
 
+    private func resetContent() {
+        contentRoot.childNodes.forEach { $0.removeFromParentNode() }
+        clearEdges()
+        creaseEdges = nil
+    }
+
     private static func makeSceneRoot(url: URL) throws -> SCNNode {
         let ext = url.pathExtension.lowercased()
         if ["stl", "obj", "ply"].contains(ext) {
-            // STL/OBJ 走 ModelIO，SceneKit 原生不支持这两种格式的直接读取
             let asset = MDLAsset(url: url)
             asset.loadTextures()
             let scene = SCNScene(mdlAsset: asset)
@@ -128,11 +141,26 @@ final class ViewerEngine: ObservableObject {
         }
     }
 
-    // MARK: - 描边：几何副本 + 线框材质，得到干净的黑色细边
+    // MARK: - 棱线
 
+    /// STEP 网格只在「真的有折角」的地方画线，不再把三角面全都描出来
     func rebuildEdges() {
-        edgeNodes.forEach { $0.removeFromParentNode() }
-        edgeNodes.removeAll()
+        clearEdges()
+        guard contentRoot.childNodes.contains(where: { $0.geometry != nil }) else { return }
+
+        if let geometry = creaseEdges {
+            let material = SCNMaterial()
+            material.lightingModel = .constant
+            material.diffuse.contents = UIColor(white: 0.25, alpha: 1)
+            material.writesToDepthBuffer = true
+            geometry.materials = [material]
+
+            let node = SCNNode(geometry: geometry)
+            node.name = "棱线"
+            edgeRoot.addChildNode(node)
+            edgeNodes.append(node)
+            return
+        }
 
         let lineMaterial = SCNMaterial()
         lineMaterial.fillMode = .lines
@@ -149,19 +177,23 @@ final class ViewerEngine: ObservableObject {
             geometry.materials = [lineMaterial]
             let copy = SCNNode(geometry: geometry)
             copy.name = (node.name ?? "edge") + "-edge"
-            copy.scale = SCNVector3(1.0004, 1.0004, 1.0004) // 轻微外扩，避免和实体 z-fighting
+            copy.scale = SCNVector3(1.0004, 1.0004, 1.0004)
             node.addChildNode(copy)
             edgeNodes.append(copy)
         }
     }
 
-    /// 线框：直接把实体材质切成 .lines，比叠一层几何体更省内存
     func setWireframe(_ on: Bool) {
         contentRoot.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry, !(node.name ?? "").hasSuffix("-edge") else { return }
             geometry.materials.forEach { $0.fillMode = on ? .lines : .fill }
         }
-        if on { clearEdges() } else { rebuildEdges() }
+        if on {
+            edgeNodes.forEach { $0.isHidden = true }
+        } else {
+            if edgeNodes.isEmpty { rebuildEdges() }
+            edgeNodes.forEach { $0.isHidden = false }
+        }
     }
 
     func setHidden(_ hidden: Bool, at index: Int) {
@@ -202,25 +234,155 @@ final class ViewerEngine: ObservableObject {
         return (center, max(1, sqrt(dx * dx + dy * dy + dz * dz) / 2))
     }
 
-    func frameAll() {
-        let (center, radius) = bounds
-        let distance = radius / tanf(.pi / 12) * 1.22
-        cameraNode.position = SCNVector3(center.x, center.y, center.z + distance)
+    private func updateCamera() {
+        let cp = cos(pitch), sp = sin(pitch)
+        cameraNode.position = SCNVector3(
+            center.x + distance * cp * sin(yaw),
+            center.y + distance * sp,
+            center.z + distance * cp * cos(yaw)
+        )
         cameraNode.look(at: center, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+    }
+
+    private var fitDistance: Float {
+        let halfFov = Float(cameraNode.camera?.fieldOfView ?? 32) * .pi / 360
+        return modelRadius / tanf(halfFov) * 1.18
+    }
+
+    func frameAll() {
+        let (newCenter, radius) = bounds
+        center = newCenter
+        modelRadius = radius
+        distance = fitDistance
+        updateCamera()
+    }
+
+    // MARK: 手势
+
+    /// 单指拖 = 绕模型转
+    func orbit(dx: Float, dy: Float) {
+        yaw -= dx * 0.0062
+        pitch = min(max(pitch - dy * 0.0062, -1.45), 1.45)
+        updateCamera()
+    }
+
+    /// 双指拖 = 平移模型（相机跟着走，和桌面 CAD 的平移手感一致）
+    func pan(dx: Float, dy: Float, viewHeight: Float) {
+        guard viewHeight > 1 else { return }
+        let halfFov = Float(cameraNode.camera?.fieldOfView ?? 32) * .pi / 360
+        let worldPerPoint = 2 * distance * tanf(halfFov) / viewHeight
+
+        let forward = Self.normalize(SCNVector3(center.x - cameraNode.position.x,
+                                                center.y - cameraNode.position.y,
+                                                center.z - cameraNode.position.z))
+        let right = Self.normalize(SCNVector3(-forward.z, 0, forward.x))
+        let up = SCNVector3(right.y * forward.z - right.z * forward.y,
+                            right.z * forward.x - right.x * forward.z,
+                            right.x * forward.y - right.y * forward.x)
+
+        center.x += (-right.x * dx + up.x * dy) * worldPerPoint
+        center.y += (-right.y * dx + up.y * dy) * worldPerPoint
+        center.z += (-right.z * dx + up.z * dy) * worldPerPoint
+        updateCamera()
+    }
+
+    /// 双指捏合 = 推拉镜头
+    func zoom(scale: Float) {
+        guard scale > 0 else { return }
+        let lower = max(modelRadius * 0.03, 0.01)
+        let upper = modelRadius * 60
+        distance = min(max(distance / scale, lower), upper)
+        updateCamera()
+    }
+
+    private static func normalize(_ v: SCNVector3) -> SCNVector3 {
+        let length = max(sqrt(v.x * v.x + v.y * v.y + v.z * v.z), 1e-6)
+        return SCNVector3(v.x / length, v.y / length, v.z / length)
     }
 
     enum StandardView { case iso, front, top, side }
 
     func apply(_ view: StandardView) {
-        let (center, radius) = bounds
-        let d = radius / tanf(.pi / 12) * 1.22
         switch view {
-        case .iso:    cameraNode.position = SCNVector3(center.x + d * 0.62, center.y + d * 0.55, center.z + d * 0.78)
-        case .front:  cameraNode.position = SCNVector3(center.x, center.y, center.z + d)
-        case .top:    cameraNode.position = SCNVector3(center.x, center.y + d, center.z + 0.001)
-        case .side:   cameraNode.position = SCNVector3(center.x + d, center.y, center.z + 0.001)
+        case .iso:   yaw = 0.62; pitch = 0.42
+        case .front: yaw = 0; pitch = 0
+        case .top:   yaw = 0; pitch = 1.45
+        case .side:  yaw = .pi / 2; pitch = 0
         }
-        cameraNode.look(at: center, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        distance = fitDistance
+        updateCamera()
+    }
+}
+
+// MARK: - 手势：单指旋转、双指平移、捏合缩放、双击复位
+
+final class OrbitSCNView: SCNView {
+    weak var engine: ViewerEngine?
+
+    override init(frame: CGRect, options: [String: Any]? = nil) {
+        super.init(frame: frame, options: options)
+        setUpGestures()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setUpGestures()
+    }
+
+    private func setUpGestures() {
+        isUserInteractionEnabled = true
+
+        let orbitGesture = UIPanGestureRecognizer(target: self, action: #selector(handleOrbit(_:)))
+        orbitGesture.minimumNumberOfTouches = 1
+        orbitGesture.maximumNumberOfTouches = 1
+        orbitGesture.delegate = self
+        addGestureRecognizer(orbitGesture)
+
+        let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        panGesture.minimumNumberOfTouches = 2
+        panGesture.maximumNumberOfTouches = 2
+        panGesture.delegate = self
+        addGestureRecognizer(panGesture)
+
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = self
+        addGestureRecognizer(doubleTap)
+    }
+
+    @objc private func handleOrbit(_ gesture: UIPanGestureRecognizer) {
+        guard let engine else { return }
+        let delta = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        engine.orbit(dx: Float(delta.x), dy: Float(delta.y))
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let engine else { return }
+        let delta = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        engine.pan(dx: Float(delta.x), dy: Float(delta.y), viewHeight: Float(bounds.height))
+    }
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        guard let engine else { return }
+        engine.zoom(scale: Float(gesture.scale))
+        gesture.scale = 1
+    }
+
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        engine?.frameAll()
+    }
+}
+
+extension OrbitSCNView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true   // 双指平移与捏合要能同时生效
     }
 }
 
@@ -230,25 +392,23 @@ struct SceneViewport: UIViewRepresentable {
     @EnvironmentObject private var settings: AppSettings
     let engine: ViewerEngine
 
-    func makeUIView(context: Context) -> SCNView {
-        let view = SCNView()
+    func makeUIView(context: Context) -> OrbitSCNView {
+        let view = OrbitSCNView(frame: .zero)
+        view.engine = engine
         view.scene = engine.scene
         view.pointOfView = engine.cameraNode
         view.backgroundColor = .white
-        view.allowsCameraControl = true
+        view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.antialiasingMode = settings.antialias4x ? .multisampling4X : .none
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.rendersContinuously = false
         view.isPlaying = false
-        view.defaultCameraController.interactionMode = .orbitTurntable
-        view.defaultCameraController.inertiaEnabled = true
-        view.defaultCameraController.maximumVerticalAngle = 88
-        view.defaultCameraController.minimumVerticalAngle = -88
         return view
     }
 
-    func updateUIView(_ view: SCNView, context: Context) {
+    func updateUIView(_ view: OrbitSCNView, context: Context) {
+        view.engine = engine
         view.antialiasingMode = settings.antialias4x ? .multisampling4X : .none
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.pointOfView = engine.cameraNode

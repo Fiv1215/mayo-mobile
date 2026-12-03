@@ -99,6 +99,13 @@
       if (!nbNodes || !nbTris) continue;
 
       faces++;
+      // 曲面的反向标记：接力方向不对的话，三角面朝向会反，PBR 下就是一块亮一块暗
+      var reversed = false;
+      try {
+        var orientation = face.Orientation_1();
+        reversed = !!(orientation && orientation.value === 1);
+      } catch (e) { reversed = false; }
+
       var tr = location.Transformation();
       for (var i = 1; i <= nbNodes; i++) {
         var p = tri.Node(i).Transformed(tr);
@@ -106,7 +113,12 @@
       }
       for (var j = 1; j <= nbTris; j++) {
         var t = tri.Triangle(j);
-        indices.push(base + t.Value(1) - 1, base + t.Value(2) - 1, base + t.Value(3) - 1);
+        var i1 = base + t.Value(1) - 1, i2 = base + t.Value(2) - 1, i3 = base + t.Value(3) - 1;
+        if (reversed) {
+          indices.push(i1, i3, i2);
+        } else {
+          indices.push(i1, i2, i3);
+        }
       }
       base += nbNodes;
     }
@@ -151,8 +163,8 @@
       var faceCount = countFaces(oc, shape);
       var tolerance = (typeof userTolerance === "number" && userTolerance > 0) ? userTolerance : 0.3;
       if (diagonal > 0 && faceCount > 0) {
-        var ratio = 0.0006 * Math.sqrt(Math.max(1, faceCount / 300));
-        tolerance = Math.min(Math.max(diagonal * ratio, 0.03), 2.0);
+        var ratio = 0.00018 * Math.sqrt(Math.max(1, faceCount / 400));
+        tolerance = Math.min(Math.max(diagonal * ratio, 0.01), 1.5);
       }
 
       stage = "mesh";
