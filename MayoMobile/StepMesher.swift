@@ -96,7 +96,6 @@ final class MayoAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
 // MARK: - 转换器：WKWebView + OpenCASCADE(WASM)
 
-@MainActor
 final class StepMesher: NSObject, ObservableObject {
     @Published private(set) var status: String = ""
     @Published private(set) var isWorking: Bool = false
@@ -115,6 +114,7 @@ final class StepMesher: NSObject, ObservableObject {
         let milliseconds: Int
     }
 
+    @MainActor
     func convert(url: URL) async throws -> ConvertedMesh {
         if let cached = MeshCache.load(for: url) { return cached }
 
@@ -148,6 +148,7 @@ final class StepMesher: NSObject, ObservableObject {
         return mesh
     }
 
+    @MainActor
     private func runConversion(_ view: WKWebView, payload: String) async throws -> RawMesh {
         let tolerance = self.tolerance
         let work = Task { () throws -> RawMesh in
@@ -185,6 +186,7 @@ final class StepMesher: NSObject, ObservableObject {
 
     // MARK: WebView 生命周期
 
+    @MainActor
     private func readyWebView() async throws -> WKWebView {
         if let view = webView, pageReady { return view }
 
@@ -200,6 +202,7 @@ final class StepMesher: NSObject, ObservableObject {
         return view
     }
 
+    @MainActor
     private func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(MayoAssetSchemeHandler(), forURLScheme: MayoAssetSchemeHandler.scheme)
@@ -216,6 +219,7 @@ final class StepMesher: NSObject, ObservableObject {
     }
 
     /// 挂在窗口里（小到看不见），保证 WebContent 进程正常调度
+    @MainActor
     private func attach(_ view: WKWebView) {
         guard view.superview == nil,
               let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
