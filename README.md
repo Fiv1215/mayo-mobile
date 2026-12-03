@@ -2,7 +2,19 @@
 
 桌面端 Mayo 三维看模软件的 iPhone / iPad 版本，SwiftUI + SceneKit 原生实现，UI 全部按 iOS 人机界面指南重做。
 
-> 说明：`.ipa` 必须在 macOS + Xcode 上用 Apple iOS SDK 编译并签名，当前工作机是 Linux 云主机 + Windows，无法直接产出安装包。本目录给的是**可直接编译出 ipa 的完整 Xcode 工程**，在 Mac 上三步即可出包。
+## STEP 直接打开（v1.2 起）
+
+iOS 没有 B-rep 内核，这个版本把 **OpenCASCADE 编译成 WebAssembly** 塞进了 App：
+
+- `Web/` 是离屏 `WKWebView` 里跑的内核页面，`mayo-asset://` 自定义 scheme 供给资源，绕开 `file://` 下取不到 wasm 的限制；
+- `StepMesher.swift` 把 `.step/.stp` 的字节传进 JS，OCCT `STEPControl_Reader` 读实体 → `BRepMesh_IncrementalMesh` 三角化 → 逐面取 `Poly_Triangulation` 并套上 `TopLoc_Location` → base64 回传；
+- Swift 侧拼 `SCNGeometry`（面积加权平滑法线），首屏转换结果缓存成 `.mayomesh`，第二次打开秒开。
+
+所以从微信 / 文件 App「用其他应用打开」一个 `.stp`，App 会直接把它算成网格并显示，不再弹「没有 B-rep 内核」。
+
+内核文件不进仓库：CI 里 `npm install opencascade.js@1.1.1` 后把 `dist/opencascade.wasm.js` 末行的 `export default` 改成 `window.OCCT` 写成 `Web/oc.js`，wasm 复制成 `Web/oc.wasm`（63MB，压缩进 ipa 后约 14MB）。
+
+> 说明：`.ipa` 由 GitHub Actions 的 `macos-15` runner 编译打包，产物发布在 Releases 的 `latest`。
 
 ## 三步出 ipa
 
