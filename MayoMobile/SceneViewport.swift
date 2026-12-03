@@ -312,10 +312,14 @@ final class ViewerEngine: ObservableObject {
 
     /// 单指拖 = 绕模型转
     func orbit(dx: Float, dy: Float) {
-        let k: Float = 0.0072
-        let yawQ = simd_quatf(angle: -dx * k, axis: [0, 1, 0])   // 右滑 → 零件往右转
-        let pitchQ = simd_quatf(angle: -dy * k, axis: [1, 0, 0])
-        orientation = simd_normalize(yawQ * orientation * pitchQ)
+        // 完全跟手：两个方向都绕「相机自己的屏幕轴」转，不挂世界坐标的竖直轴，
+        // 所以翻到任何角度之后，横滑仍然是横着转、竖滑仍然是竖着翻，没有死角也不用限位。
+        guard viewSize.y > 1 else { return }
+        let k = 2 * Float.pi / (viewSize.y * 1.45)   // 滑满约 1.45 屏 = 转一圈
+
+        let yawQ = simd_quatf(angle: -dx * k, axis: [0, 1, 0])   // 绕屏幕竖轴：右滑 → 零件往右转
+        let pitchQ = simd_quatf(angle: -dy * k, axis: [1, 0, 0]) // 绕屏幕横轴：下滑 → 往上看顶面
+        orientation = simd_normalize(orientation * pitchQ * yawQ)
         updateCamera()
     }
 
