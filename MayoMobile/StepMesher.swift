@@ -183,9 +183,15 @@ final class StepMesher: NSObject, ObservableObject {
         return mesh
     }
 
+    /// 必须用带 completionHandler 的重载：直接 `try await view.callAsyncJavaScript(...)`
+    /// 在这里会落到返回 Void 的那个重载上，JS 的返回值永远拿不到。
     @MainActor
     private func call(_ view: WKWebView, body: String, arguments: [String: Any]) async throws -> Any? {
-        try await view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any?, Error>) in
+            view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+                continuation.resume(with: result)
+            }
+        }
     }
 
     /// 一次几十 MB 的字符串过桥不稳定，按 256KB 分片取回来再拼
