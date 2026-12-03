@@ -361,7 +361,7 @@ extension StepMesher: WKNavigationDelegate {
 // MARK: - 三角网格缓存：转一次，之后秒开
 
 enum MeshCache {
-    private static let magic = Array("MAYOMSG6".utf8)
+    private static let magic = Array("MAYOMSG7".utf8)
 
     static func cacheURL(for model: URL) -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -657,14 +657,19 @@ enum MeshFactory {
             i += 3
         }
         let center = ((minV.0 + maxV.0) / 2, (minV.1 + maxV.1) / 2, (minV.2 + maxV.2) / 2)
-        let grow: Float = 1.0016
+        // 沿包围盒对角线外扩一个极小固定量，压住 z-fighting，又不会让线离开表面
+        let dx = maxV.0 - minV.0, dy = maxV.1 - minV.1, dz = maxV.2 - minV.2
+        let epsilon = max(sqrt(dx * dx + dy * dy + dz * dz) * 0.00035, 1e-5)
 
         var positions = [Float](repeating: 0, count: edges.count)
         i = 0
         while i < edges.count {
-            positions[i] = center.0 + (edges[i] - center.0) * grow
-            positions[i + 1] = center.1 + (edges[i + 1] - center.1) * grow
-            positions[i + 2] = center.2 + (edges[i + 2] - center.2) * grow
+            let px = edges[i] - center.0, py = edges[i + 1] - center.1, pz = edges[i + 2] - center.2
+            let length = max(sqrt(px * px + py * py + pz * pz), 1e-9)
+            let k = (length + epsilon) / length
+            positions[i] = center.0 + px * k
+            positions[i + 1] = center.1 + py * k
+            positions[i + 2] = center.2 + pz * k
             i += 3
         }
 

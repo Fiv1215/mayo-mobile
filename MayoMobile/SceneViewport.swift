@@ -39,48 +39,34 @@ final class ViewerEngine: ObservableObject {
         cameraNode.camera = camera
         scene.rootNode.addChildNode(cameraNode)
 
-        // 布光按 UG NX 的默认：柔和、无死角、靠明暗交代形体，不靠高光
+        // 布光固定挂在相机上：光永远来自「你看屏幕的方向」，转到哪都是同一套明暗
+        func lamp(_ intensity: CGFloat, _ euler: SCNVector3, white: CGFloat = 1.0) -> SCNNode {
+            let node = SCNNode()
+            node.light = SCNLight()
+            node.light?.type = .directional
+            node.light?.color = UIColor(white: white, alpha: 1)
+            node.light?.intensity = intensity
+            node.light?.castsShadow = false       // 不要产品阴影，只要明暗
+            node.eulerAngles = euler
+            cameraNode.addChildNode(node)
+            return node
+        }
+
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.62, alpha: 1)
+        ambient.light?.color = UIColor(white: 0.60, alpha: 1)
+        ambient.light?.castsShadow = false
         scene.rootNode.addChildNode(ambient)
 
-        // 头灯挂在相机上，永远正面补光 —— 任何朝向都不会出现黑面
-        let head = SCNNode()
-        head.light = SCNLight()
-        head.light?.type = .directional
-        head.light?.color = UIColor(white: 1.0, alpha: 1)
-        head.light?.intensity = 300
-        head.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-        cameraNode.addChildNode(head)
-
-        // 主光偏左上，负责主要的明暗层次
-        let key = SCNNode()
-        key.light = SCNLight()
-        key.light?.type = .directional
-        key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 380
-        key.eulerAngles = SCNVector3(-Float.pi / 3.4, Float.pi / 5, 0)
-        scene.rootNode.addChildNode(key)
-
-        // 侧补光压暗一侧的衰退，让平面不至于一片死灰
-        let fill = SCNNode()
-        fill.light = SCNLight()
-        fill.light?.type = .directional
-        fill.light?.color = UIColor(white: 0.96, alpha: 1)
-        fill.light?.intensity = 170
-        fill.eulerAngles = SCNVector3(-Float.pi / 6, -Float.pi * 0.72, 0)
-        scene.rootNode.addChildNode(fill)
-
-        // 底光兜底：底面朝下的面也有形体
-        let bottom = SCNNode()
-        bottom.light = SCNLight()
-        bottom.light?.type = .directional
-        bottom.light?.color = UIColor(white: 0.9, alpha: 1)
-        bottom.light?.intensity = 120
-        bottom.eulerAngles = SCNVector3(Float.pi / 2.6, Float.pi * 0.9, 0)
-        scene.rootNode.addChildNode(bottom)
+        // 正视补光（和视线同轴，保证正面永远不发黑）
+        _ = lamp(300, SCNVector3(-Float.pi / 2, 0, 0))
+        // 左上主光，负责形体
+        _ = lamp(400, SCNVector3(-Float.pi / 2 - 0.55, 0.42, 0))
+        // 右下弱补光，收掉一侧的死灰
+        _ = lamp(180, SCNVector3(-Float.pi / 2 + 0.35, -0.55, 0), white: 0.96)
+        // 下方托底光，朝下的面也有体积
+        _ = lamp(110, SCNVector3(-Float.pi / 2 + 0.9, 0, 0), white: 0.92)
 
         scene.background.contents = Self.makeBackdrop()
 
@@ -228,14 +214,17 @@ final class ViewerEngine: ObservableObject {
         if let geometry = creaseEdges {
             let material = SCNMaterial()
             material.lightingModel = .constant
-            material.diffuse.contents = UIColor(white: 0.20, alpha: 1)
-            material.writesToDepthBuffer = false
-            material.readsFromDepthBuffer = true
+            material.diffuse.contents = UIColor(white: 0.17, alpha: 1)
+            material.writesToDepthBuffer = false      // 线不参与深度写入，避免互相叠粗
+            material.readsFromDepthBuffer = true      // 但被实体挡住的部分要隐藏
             material.isDoubleSided = true
+            material.blendMode = .replace
             geometry.materials = [material]
 
             let node = SCNNode(geometry: geometry)
             node.name = "棱线"
+            node.renderingOrder = 50                  // 实体画完再画线，边界干净
+            node.castsShadow = false
             edgeRoot.addChildNode(node)
             edgeNodes.append(node)
             return

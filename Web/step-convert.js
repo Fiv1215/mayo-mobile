@@ -266,9 +266,9 @@
         diagonal = Math.sqrt(dx * dx + dy * dy + dz * dz);
       }
 
-      // 弦高误差 0.0033mm（0.01 再细 3 倍），只有三角面数撑不住手机内存时才逐级放宽
+      // 弦高误差 0.0011mm（再细 3 倍），只有三角面数撑不住手机内存时才逐级放宽
       var faceCount = countFaces(oc, shape);
-      var tolerance = 0.0033;
+      var tolerance = 0.0011;
       if (typeof userTolerance === "number" && userTolerance > 0) tolerance = userTolerance;
       if (diagonal > 0 && diagonal * 1e-6 > tolerance) tolerance = diagonal * 1e-6; // 极端小模型兜底
 
@@ -283,7 +283,7 @@
       var triangles = result.indices.length / 3;
       var retried = false;
 
-      var budget = 1400000;
+      var budget = 2400000;
       var guard = 0;
       while (triangles > budget && guard < 5) {
         tolerance *= 1.7;
