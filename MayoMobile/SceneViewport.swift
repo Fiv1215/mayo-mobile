@@ -39,41 +39,69 @@ final class ViewerEngine: ObservableObject {
         cameraNode.camera = camera
         scene.rootNode.addChildNode(cameraNode)
 
+        // 布光按 UG NX 的默认：柔和、无死角、靠明暗交代形体，不靠高光
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.58, alpha: 1)   // 抬高底光，背面不至于压成黑的
+        ambient.light?.color = UIColor(white: 0.62, alpha: 1)
         scene.rootNode.addChildNode(ambient)
 
+        // 头灯挂在相机上，永远正面补光 —— 任何朝向都不会出现黑面
+        let head = SCNNode()
+        head.light = SCNLight()
+        head.light?.type = .directional
+        head.light?.color = UIColor(white: 1.0, alpha: 1)
+        head.light?.intensity = 300
+        head.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+        cameraNode.addChildNode(head)
+
+        // 主光偏左上，负责主要的明暗层次
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 430
-        key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
+        key.light?.intensity = 380
+        key.eulerAngles = SCNVector3(-Float.pi / 3.4, Float.pi / 5, 0)
         scene.rootNode.addChildNode(key)
 
+        // 侧补光压暗一侧的衰退，让平面不至于一片死灰
         let fill = SCNNode()
         fill.light = SCNLight()
         fill.light?.type = .directional
-        fill.light?.color = UIColor(white: 0.9, alpha: 1)
-        fill.light?.color = UIColor(white: 0.95, alpha: 1)
-        fill.light?.intensity = 300
-        fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
+        fill.light?.color = UIColor(white: 0.96, alpha: 1)
+        fill.light?.intensity = 170
+        fill.eulerAngles = SCNVector3(-Float.pi / 6, -Float.pi * 0.72, 0)
         scene.rootNode.addChildNode(fill)
 
-        // 第四盏：从背后打，翻过来看背面时也有形体，不会糊成一团黑
-        let rim = SCNNode()
-        rim.light = SCNLight()
-        rim.light?.type = .directional
-        rim.light?.color = UIColor(white: 0.9, alpha: 1)
-        rim.light?.intensity = 240
-        rim.eulerAngles = SCNVector3(Float.pi / 4.2, Float.pi, 0)
-        scene.rootNode.addChildNode(rim)
+        // 底光兜底：底面朝下的面也有形体
+        let bottom = SCNNode()
+        bottom.light = SCNLight()
+        bottom.light?.type = .directional
+        bottom.light?.color = UIColor(white: 0.9, alpha: 1)
+        bottom.light?.intensity = 120
+        bottom.eulerAngles = SCNVector3(Float.pi / 2.6, Float.pi * 0.9, 0)
+        scene.rootNode.addChildNode(bottom)
 
-        scene.background.contents = UIColor(white: 0.93, alpha: 1)
+        scene.background.contents = Self.makeBackdrop()
+
         setView(yaw: 0.62, pitch: 0.42)
         updateCamera()
+    }
+
+    /// 浅灰渐变背景，和 UG 的默认视口一致：上方略亮、下方略沉，零件浮起来
+    private static func makeBackdrop() -> UIImage {
+        let size = CGSize(width: 4, height: 512)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let colors = [UIColor(white: 0.975, alpha: 1).cgColor,
+                          UIColor(white: 0.905, alpha: 1).cgColor]
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors as CFArray, locations: [0, 1])!
+            ctx.cgContext.drawLinearGradient(gradient,
+                                             start: CGPoint(x: 0, y: 0),
+                                             end: CGPoint(x: 0, y: size.height),
+                                             options: [])
+        }
     }
 
     // MARK: - 装载
@@ -185,7 +213,7 @@ final class ViewerEngine: ObservableObject {
             for material in geometry.materials {
                 material.lightingModel = .lambert
                 material.specular.contents = UIColor(white: 0.02, alpha: 1)
-                material.diffuse.contents = UIColor(white: 0.94, alpha: 1)
+                material.diffuse.contents = UIColor(white: 0.965, alpha: 1)
             }
         }
     }
@@ -200,7 +228,7 @@ final class ViewerEngine: ObservableObject {
         if let geometry = creaseEdges {
             let material = SCNMaterial()
             material.lightingModel = .constant
-            material.diffuse.contents = UIColor(white: 0.16, alpha: 1)
+            material.diffuse.contents = UIColor(white: 0.20, alpha: 1)
             material.writesToDepthBuffer = false
             material.readsFromDepthBuffer = true
             material.isDoubleSided = true
@@ -496,7 +524,7 @@ struct SceneViewport: UIViewRepresentable {
         view.engine = engine
         view.scene = engine.scene
         view.pointOfView = engine.cameraNode
-        view.backgroundColor = UIColor(white: 0.93, alpha: 1)
+        view.backgroundColor = UIColor(white: 0.94, alpha: 1)
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.antialiasingMode = Self.antialiasing(for: settings.aaLevel)

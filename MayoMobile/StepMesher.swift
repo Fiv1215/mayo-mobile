@@ -361,7 +361,7 @@ extension StepMesher: WKNavigationDelegate {
 // MARK: - 三角网格缓存：转一次，之后秒开
 
 enum MeshCache {
-    private static let magic = Array("MAYOMSG5".utf8)
+    private static let magic = Array("MAYOMSG6".utf8)
 
     static func cacheURL(for model: URL) -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -512,7 +512,7 @@ enum MeshFactory {
         let geometry = SCNGeometry(sources: [positionSource, normalSource], elements: [element])
         let material = SCNMaterial()
         material.lightingModel = .lambert
-        material.diffuse.contents = UIColor(white: 0.94, alpha: 1)
+        material.diffuse.contents = UIColor(white: 0.965, alpha: 1)
         material.specular.contents = UIColor(white: 0.02, alpha: 1)
         material.isDoubleSided = true
         geometry.materials = [material]
