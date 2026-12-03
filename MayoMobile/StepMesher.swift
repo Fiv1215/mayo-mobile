@@ -107,11 +107,17 @@ final class StepMesher: NSObject, ObservableObject {
     private var pageReady = false
     private var pageContinuation: CheckedContinuation<Void, Error>?
 
-    private struct RawMesh: Sendable {
-        let positions: String
-        let indices: String
-        let faces: Int
-        let milliseconds: Int
+    private struct BeginMeta: Decodable {
+        let ok: Bool
+        let vertices: Int?
+        let triangles: Int?
+        let faces: Int?
+        let tolerance: Double?
+        let milliseconds: Int?
+        let positionsLength: Int?
+        let indicesLength: Int?
+        let error: String?
+        let stage: String?
     }
 
     @MainActor
@@ -127,21 +133,50 @@ final class StepMesher: NSObject, ObservableObject {
         let view = try await readyWebView()
 
         status = "解析几何…"
-        let raw = try await runConversion(view, payload: data.base64EncodedString())
+        let beginRaw = try await call(view, body: "return await window.mayoBegin(input, tol);",
+                                      arguments: ["input": data.base64EncodedString(), "tol": tolerance])
+        guard let beginText = beginRaw as? String, let beginData = beginText.data(using: .utf8),
+              let meta = try? JSONDecoder().decode(BeginMeta.self, from: beginData) else {
+            let detail = await diagnose(view)
+            throw StepMeshError.engine("转换没有返回结果。" + detail)
+        }
+        guard meta.ok else {
+            var message = meta.error ?? "转换失败"
+            if let stage = meta.stage, !stage.isEmpty { message = "（\(stage)）" + message }
+            throw StepMeshError.engine(message)
+        }
 
-        status = "生成网格…"
-        let positions = Self.floats(fromBase64: raw.positions)
-        let indices = Self.uints(fromBase64: raw.indices)
+        let positionChars = meta.positionsLength ?? 0
+        let indexChars = meta.indicesLength ?? 0
+        guard positionChars > 0, indexChars > 0 else {
+            throw StepMeshError.engine("网格为空（\(meta.faces ?? 0) 个面）。")
+        }
+
+        status = "传输网格…"
+        let posB64 = try await pull(view, which: "p", total: positionChars)
+        let idxB64 = try await pull(view, which: "i", total: indexChars)
+
+        _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:])
+
+        guard let positionData = Data(base64Encoded: posB64), let indexData = Data(base64Encoded: idxB64) else {
+            throw StepMeshError.engine("网格数据校验失败。")
+        }
+
+        var positions = [Float](repeating: 0, count: positionData.count / 4)
+        _ = positions.withUnsafeMutableBytes { positionData.copyBytes(to: $0) }
+        var indices = [UInt32](repeating: 0, count: indexData.count / 4)
+        _ = indices.withUnsafeMutableBytes { indexData.copyBytes(to: $0) }
+
         guard positions.count >= 9, indices.count >= 3 else {
-            throw StepMeshError.engine("模型三角化为空，这个 STEP 可能只有曲线或曲面数据。")
+            throw StepMeshError.engine("网格为空（\(meta.faces ?? 0) 个面）。")
         }
 
         let mesh = ConvertedMesh(
             positions: positions,
             indices: indices,
-            faces: raw.faces,
+            faces: meta.faces ?? 0,
             triangles: indices.count / 3,
-            milliseconds: raw.milliseconds
+            milliseconds: meta.milliseconds ?? 0
         )
         MeshCache.save(mesh, for: url)
         status = ""
@@ -149,39 +184,38 @@ final class StepMesher: NSObject, ObservableObject {
     }
 
     @MainActor
-    private func runConversion(_ view: WKWebView, payload: String) async throws -> RawMesh {
-        let tolerance = self.tolerance
-        let work = Task { () throws -> RawMesh in
-            let result = try await view.callAsyncJavaScript(
-                "return await window.mayoConvertStep(input, tol);",
-                arguments: ["input": payload, "tol": tolerance],
-                in: nil,
-                in: .page
+    private func call(_ view: WKWebView, body: String, arguments: [String: Any]) async throws -> Any? {
+        try await view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page)
+    }
+
+    /// 一次几十 MB 的字符串过桥不稳定，按 256KB 分片取回来再拼
+    @MainActor
+    private func pull(_ view: WKWebView, which: String, total: Int) async throws -> String {
+        let chunkSize = 262_144
+        var buffer = ""
+        buffer.reserveCapacity(total)
+
+        var offset = 0
+        while offset < total {
+            let piece = try await call(
+                view,
+                body: "return window.mayoChunk(which, start, length);",
+                arguments: ["which": which, "start": offset, "length": chunkSize]
             )
-            guard let dict = result as? [String: Any],
-                  let positions = dict["positions"] as? String,
-                  let indices = dict["indices"] as? String else {
-                throw StepMeshError.engine("转换没有返回网格，这个 STEP 可能不含实体几何。")
+            guard let text = piece as? String, !text.isEmpty else {
+                throw StepMeshError.engine("网格传输中断（\(offset)/\(total)）。")
             }
-            return RawMesh(
-                positions: positions,
-                indices: indices,
-                faces: dict["faces"] as? Int ?? 0,
-                milliseconds: dict["milliseconds"] as? Int ?? 0
-            )
+            buffer += text
+            offset += text.count
         }
+        return buffer
+    }
 
-        let watchdog = Task {
-            try? await Task.sleep(nanoseconds: 240_000_000_000)
-            work.cancel()
-        }
-        defer { watchdog.cancel() }
-
-        do {
-            return try await work.value
-        } catch is CancellationError {
-            throw StepMeshError.timeout
-        }
+    @MainActor
+    private func diagnose(_ view: WKWebView) async -> String {
+        guard let raw = try? await call(view, body: "return window.mayoDiagnose();", arguments: [:]),
+              let text = raw as? String else { return "" }
+        return " 内核状态：\(text)"
     }
 
     // MARK: WebView 生命周期

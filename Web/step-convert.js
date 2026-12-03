@@ -1,8 +1,12 @@
 // STEP → 三角网格，跑在 WKWebView 里的 OpenCASCADE（WebAssembly）。
-// 由 StepMesher.swift 通过 callAsyncJavaScript 调用 window.mayoConvertStep。
+// 协议：mayoBegin 一次算出网格，结果暂存在这页里；Swift 用 mayoChunk 分片取走（避免一次几十 MB 的桥接），
+// 最后 mayoEnd 释放。所有失败都以 JSON 形式返回，不抛异常，方便定位卡在哪一步。
 
 (function () {
   var ocPromise = null;
+  var stage = "boot";
+  var positionsBase64 = "";
+  var indicesBase64 = "";
 
   function base64ToBytes(b64) {
     var bin = atob(b64);
@@ -21,56 +25,45 @@
   }
 
   function boot() {
-    var url = "oc.wasm";
-    return fetch(url)
+    return fetch("oc.wasm")
       .then(function (res) {
         if (!res.ok) throw new Error("内核加载失败（" + res.status + "）");
         return res.arrayBuffer();
       })
       .then(function (buf) {
-        return window.OCCT({
-          wasmBinary: buf,
-          print: function () {},
-          printErr: function () {}
-        });
+        if (typeof window.OCCT !== "function") throw new Error("内核脚本没就位（window.OCCT 缺失）");
+        return window.OCCT({ wasmBinary: buf, print: function () {}, printErr: function () {} });
       });
   }
 
   function engine() {
-    if (!ocPromise) ocPromise = boot();
+    if (!ocPromise) {
+      ocPromise = boot().catch(function (e) {
+        ocPromise = null;
+        throw e;
+      });
+    }
     return ocPromise;
   }
 
-  // 供 Swift 预热：App 启动后在后台把 63MB 的 wasm 编译好，用户点开 STEP 时就不用等。
   window.mayoWarmUp = function () {
-    return engine().then(function () { return "ready"; });
+    return engine().then(function () { return "ready"; }).catch(function (e) { return "fail:" + (e && e.message); });
   };
 
-  window.mayoConvertStep = async function (inputBase64, tolerance) {
-    var oc = await engine();
-    var started = (window.performance && performance.now) ? performance.now() : Date.now();
-
-    oc.FS.writeFile("/in.step", base64ToBytes(inputBase64));
-
-    var reader = new oc.STEPControl_Reader_1();
-    reader.ReadFile("/in.step");
-
-    var roots = 0;
-    try { roots = reader.NbRootsForTransfer(); } catch (e) { roots = 1; }
-    if (!roots) {
-      try { reader.delete(); } catch (e) {}
-      throw new Error("这个 STEP 里没有可读取的三维实体");
+  function bboxOf(oc, shape) {
+    var box = new oc.Bnd_Box_1();
+    try {
+      oc.BRepBndLib.Add(shape, box, true);
+      var values = [box.GetXmin(), box.GetXmax(), box.GetYmin(), box.GetYmax(), box.GetZmin(), box.GetZmax()];
+      var finite = values.every(function (v) { return isFinite(v); });
+      return finite ? values : null;
+    } catch (e) {
+      return null;
     }
-    reader.TransferRoots();
+  }
 
-    var shape = reader.OneShape();
-    if (!shape || shape.IsNull()) {
-      try { reader.delete(); } catch (e) {}
-      throw new Error("STEP 解析失败，实体为空");
-    }
-
-    var tol = typeof tolerance === "number" && tolerance > 0 ? tolerance : 0.3;
-    new oc.BRepMesh_IncrementalMesh_2(shape, tol, false, 0.5, true);
+  function extract(oc, shape, tolerance) {
+    new oc.BRepMesh_IncrementalMesh_2(shape, tolerance, false, 0.5, true);
 
     var explorer = new oc.TopExp_Explorer_2(
       shape,
@@ -87,17 +80,13 @@
     for (; explorer.More(); explorer.Next()) {
       var face = oc.TopoDS.Face_1(explorer.Current());
       var handle = oc.BRep_Tool.Triangulation(face, location);
-      if (!handle || handle.IsNull()) {
-        try { face.delete(); } catch (e) {}
-        continue;
-      }
+      if (!handle || handle.IsNull()) continue;
+
       var tri = handle.get();
       var nbNodes = tri.NbNodes();
       var nbTris = tri.NbTriangles();
-      if (!nbNodes || !nbTris) {
-        try { face.delete(); } catch (e) {}
-        continue;
-      }
+      if (!nbNodes || !nbTris) continue;
+
       faces++;
       var tr = location.Transformation();
       for (var i = 1; i <= nbNodes; i++) {
@@ -109,27 +98,118 @@
         indices.push(base + t.Value(1) - 1, base + t.Value(2) - 1, base + t.Value(3) - 1);
       }
       base += nbNodes;
-      try { handle.delete(); } catch (e) {}
-      try { face.delete(); } catch (e) {}
     }
 
-    try { explorer.delete(); } catch (e) {}
-    try { location.delete(); } catch (e) {}
-    try { shape.delete(); } catch (e) {}
-    try { reader.delete(); } catch (e) {}
-    try { oc.FS.unlink("/in.step"); } catch (e) {}
+    return { positions: positions, indices: indices, faces: faces };
+  }
 
-    var posArray = new Float32Array(positions);
-    var idxArray = new Uint32Array(indices);
-    var elapsed = ((window.performance && performance.now) ? performance.now() : Date.now()) - started;
+  window.mayoBegin = async function (inputBase64, userTolerance) {
+    var started = (window.performance && performance.now) ? performance.now() : Date.now();
+    try {
+      stage = "boot";
+      var oc = await engine();
 
-    return {
-      positions: bytesToBase64(new Uint8Array(posArray.buffer)),
-      indices: bytesToBase64(new Uint8Array(idxArray.buffer)),
-      vertices: posArray.length / 3,
-      triangles: idxArray.length / 3,
-      faces: faces,
-      milliseconds: Math.round(elapsed)
-    };
+      stage = "write";
+      oc.FS.writeFile("/in.step", base64ToBytes(inputBase64));
+
+      stage = "read";
+      var reader = new oc.STEPControl_Reader_1();
+      var status = reader.ReadFile("/in.step");
+
+      stage = "transfer";
+      var roots = 0;
+      try { roots = reader.NbRootsForTransfer(); } catch (e) { roots = 1; }
+      if (!roots) {
+        throw new Error("这个 STEP 里没有可导入的实体（读到 0 个根节点，status=" + status + "）");
+      }
+      reader.TransferRoots();
+
+      stage = "shape";
+      var shape = reader.OneShape();
+      if (!shape || shape.IsNull()) throw new Error("STEP 解析结果为空（status=" + status + "）");
+
+      stage = "bbox";
+      var box = bboxOf(oc, shape);
+      var diagonal = 0;
+      if (box) {
+        var dx = box[1] - box[0], dy = box[3] - box[2], dz = box[5] - box[4];
+        diagonal = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+
+      // 按模型尺寸自适应：大装配自动放粗，保证三角形数量在设备能扛的范围
+      var tolerance = (typeof userTolerance === "number" && userTolerance > 0) ? userTolerance : 0.3;
+      if (diagonal > 0) {
+        var adaptive = Math.min(Math.max(diagonal * 0.0018, 0.05), 4.0);
+        if (isFinite(adaptive)) tolerance = adaptive;
+      }
+
+      stage = "mesh";
+      var result = extract(oc, shape, tolerance);
+
+      var triangles = result.indices.length / 3;
+      var retried = false;
+      if (triangles > 600000) {
+        tolerance *= 2.5;
+        retried = true;
+        result = extract(oc, shape, tolerance);
+        triangles = result.indices.length / 3;
+      }
+
+      if (!result.positions.length || !triangles) {
+        throw new Error("三角化结果为空（面数 " + result.faces + "，容差 " + tolerance.toFixed(3) + "）");
+      }
+
+      stage = "encode";
+      var posArray = new Float32Array(result.positions);
+      var idxArray = new Uint32Array(result.indices);
+      positionsBase64 = bytesToBase64(new Uint8Array(posArray.buffer));
+      indicesBase64 = bytesToBase64(new Uint8Array(idxArray.buffer));
+
+      try { reader.delete(); } catch (e) {}
+      try { oc.FS.unlink("/in.step"); } catch (e) {}
+
+      var elapsed = ((window.performance && performance.now) ? performance.now() : Date.now()) - started;
+      stage = "done";
+
+      return JSON.stringify({
+        ok: true,
+        vertices: posArray.length / 3,
+        triangles: triangles,
+        faces: result.faces,
+        tolerance: tolerance,
+        retried: retried,
+        diagonal: diagonal,
+        milliseconds: Math.round(elapsed),
+        positionsLength: positionsBase64.length,
+        indicesLength: indicesBase64.length
+      });
+    } catch (e) {
+      positionsBase64 = "";
+      indicesBase64 = "";
+      var message = (e && e.message) ? e.message : String(e);
+      return JSON.stringify({ ok: false, stage: stage, error: message });
+    }
+  };
+
+  window.mayoChunk = function (which, start, length) {
+    var source = which === "i" ? indicesBase64 : positionsBase64;
+    return source.slice(start, start + length);
+  };
+
+  window.mayoEnd = function () {
+    positionsBase64 = "";
+    indicesBase64 = "";
+    stage = "idle";
+    return "ok";
+  };
+
+  // 诊断用：Swift 在失败时问一句，知道脚本/内核到底在不在
+  window.mayoDiagnose = function () {
+    return JSON.stringify({
+      occt: typeof window.OCCT,
+      begin: typeof window.mayoBegin,
+      page: (typeof location !== "undefined") ? location.href : "",
+      hasWasm: typeof WebAssembly
+    });
   };
 })();
