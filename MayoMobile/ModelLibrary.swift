@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 /// 用户设置：默认按 iOS 的最佳实践给，不暴露过多工程参数。
 final class AppSettings: ObservableObject {
-    @AppStorage("aa4x") var antialias4x: Bool = true
+    @AppStorage("aaLevel") var aaLevel: Int = 4
+    @AppStorage("hideBackFaces") var hideBackFaces: Bool = false
     @AppStorage("showEdges") var showEdges: Bool = true
     @AppStorage("showGrid") var showGrid: Bool = true
     @AppStorage("adaptiveRefresh") var adaptiveRefresh: Bool = true

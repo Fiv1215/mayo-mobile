@@ -60,7 +60,11 @@ struct ViewerScreen: View {
             } else {
                 engine.load(url: item.url, showEdges: settings.showEdges && !showWireframe)
             }
+            engine.setBackfaceHidden(settings.hideBackFaces)
             isLoaded = true
+        }
+        .onChange(of: settings.hideBackFaces) { _, newValue in
+            engine.setBackfaceHidden(newValue)
         }
         .alert("无法打开", isPresented: Binding(
             get: { errorText != nil },

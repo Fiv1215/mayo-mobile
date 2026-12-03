@@ -102,12 +102,19 @@ final class ViewerEngine: ObservableObject {
         resetContent()
         creaseEdges = mesh.edgePositions.isEmpty ? MeshFactory.edges(from: mesh) : MeshFactory.lines(from: mesh.edgePositions)
 
-        let node = SCNNode(geometry: MeshFactory.geometry(from: mesh))
-        node.name = "实体"
-        contentRoot.addChildNode(node)
-        prepare(node)
+        let parts = mesh.parts.isEmpty
+            ? [MeshPart(name: "实体", vertexOffset: 0, vertexCount: mesh.positions.count / 3,
+                        indexOffset: 0, indexCount: mesh.indices.count)]
+            : mesh.parts
+
+        for part in parts {
+            let node = SCNNode(geometry: MeshFactory.geometry(from: mesh, part: part))
+            node.name = part.name
+            contentRoot.addChildNode(node)
+            prepare(node)
+        }
         if showEdges { rebuildEdges() }
-        nodeNames = ["实体"]
+        nodeNames = parts.map { $0.name }
 
         // 旋转轴和取景都直接用零件自身的包围盒中心，不用等 SceneKit 算 boundingBox
         if let (newPivot, radius) = Self.boundsOf(positions: mesh.positions) {
@@ -237,6 +244,13 @@ final class ViewerEngine: ObservableObject {
         } else {
             if edgeNodes.isEmpty { rebuildEdges() }
             edgeNodes.forEach { $0.isHidden = false }
+        }
+    }
+
+    /// 关掉双面渲染：背面不画，装配体内部和挖空的地方能直接看进去
+    func setBackfaceHidden(_ hidden: Bool) {
+        contentRoot.enumerateHierarchy { node, _ in
+            node.geometry?.materials.forEach { $0.isDoubleSided = !hidden }
         }
     }
 
@@ -447,6 +461,15 @@ extension OrbitSCNView: UIGestureRecognizerDelegate {
 // MARK: - SwiftUI 桥接
 
 struct SceneViewport: UIViewRepresentable {
+    static func antialiasing(for level: Int) -> SCNAntialiasingMode {
+        switch level {
+        case 16: return .multisampling16X
+        case 8: return .multisampling8X
+        case 4: return .multisampling4X
+        default: return .none
+        }
+    }
+
     @EnvironmentObject private var settings: AppSettings
     let engine: ViewerEngine
 
@@ -458,7 +481,7 @@ struct SceneViewport: UIViewRepresentable {
         view.backgroundColor = UIColor(white: 0.93, alpha: 1)
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
-        view.antialiasingMode = settings.antialias4x ? .multisampling4X : .none
+        view.antialiasingMode = Self.antialiasing(for: settings.aaLevel)
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.rendersContinuously = false
         view.isPlaying = false
@@ -468,7 +491,7 @@ struct SceneViewport: UIViewRepresentable {
     func updateUIView(_ view: OrbitSCNView, context: Context) {
         view.engine = engine
         engine.updateViewportSize(view.bounds.size)
-        view.antialiasingMode = settings.antialias4x ? .multisampling4X : .none
+        view.antialiasingMode = Self.antialiasing(for: settings.aaLevel)
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.pointOfView = engine.cameraNode
     }

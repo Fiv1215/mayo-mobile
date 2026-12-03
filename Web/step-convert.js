@@ -75,6 +75,55 @@
     return n;
   }
 
+  function collectSolids(oc, shape) {
+    var list = [];
+    try {
+      var ex = new oc.TopExp_Explorer_2(
+        shape,
+        oc.TopAbs_ShapeEnum.TopAbs_SOLID,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+      );
+      for (; ex.More(); ex.Next()) {
+        var current = ex.Current();
+        var solid = current;
+        try { solid = oc.TopoDS.Solid_1(current); } catch (e) { solid = current; }
+        list.push(solid);
+      }
+    } catch (e) {
+      list = [];
+    }
+    return list;
+  }
+
+  /// 把若干个实体分别三角化后拼成一份大缓冲，同时记住每个实体在哪一段
+  function buildAll(oc, solids, tolerance, wantEdges) {
+    var positions = [], indices = [], normals = [], edges = [], parts = [];
+    var faces = 0;
+    for (var s = 0; s < solids.length; s++) {
+      var r = extract(oc, solids[s], tolerance, wantEdges);
+      if (!r.indices.length) continue;
+      faces += r.faces;
+      var vBase = positions.length / 3;
+      var vStart = positions.length;
+      var iStart = indices.length;
+      var eStart = edges.length;
+      for (var a = 0; a < r.positions.length; a++) positions.push(r.positions[a]);
+      for (var b = 0; b < r.normals.length; b++) normals.push(r.normals[b]);
+      for (var c = 0; c < r.indices.length; c++) indices.push(r.indices[c] + vBase);
+      for (var d = 0; d < r.edges.length; d++) edges.push(r.edges[d]);
+      parts.push({
+        name: "实体 " + (parts.length + 1),
+        vStart: vStart / 3,
+        vCount: r.positions.length / 3,
+        iStart: iStart,
+        iCount: r.indices.length,
+        eStart: eStart,
+        eCount: r.edges.length
+      });
+    }
+    return { positions: positions, indices: indices, normals: normals, edges: edges, parts: parts, faces: faces };
+  }
+
   function extract(oc, shape, tolerance, wantEdges) {
     new oc.BRepMesh_IncrementalMesh_2(shape, tolerance, false, 0.5, true);
 
@@ -225,7 +274,12 @@
 
       var faceCountTotal = faceCount;
       var wantEdges = faceCountTotal <= 4000;
-      var result = extract(oc, shape, tolerance, wantEdges);
+
+      // 装配体：一个文件里通常有多个 SOLID，逐个拆开，别糊成一个
+      var solids = collectSolids(oc, shape);
+      if (!solids.length) solids = [shape];
+
+      var result = buildAll(oc, solids, tolerance, wantEdges);
       var triangles = result.indices.length / 3;
       var retried = false;
 
@@ -233,7 +287,7 @@
       var guard = 0;
       while (triangles > budget && guard < 5) {
         tolerance *= 1.7;
-        result = extract(oc, shape, tolerance, wantEdges);
+        result = buildAll(oc, solids, tolerance, wantEdges);
         triangles = result.indices.length / 3;
         retried = true;
         guard++;
@@ -272,7 +326,9 @@
         indicesLength: indicesBase64.length,
         edgesLength: edgesBase64.length,
         normalsLength: normalsBase64.length,
-        edgeVertices: edgeArray.length / 3
+        edgeVertices: edgeArray.length / 3,
+        partCount: (result.parts || []).length,
+        parts: result.parts || []
       });
     } catch (e) {
       positionsBase64 = "";

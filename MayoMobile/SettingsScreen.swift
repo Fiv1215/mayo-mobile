@@ -8,8 +8,16 @@ struct SettingsScreen: View {
         NavigationStack {
             List {
                 Section {
-                    Toggle(isOn: $settings.antialias4x) {
-                        Label("4× 抗锯齿", systemImage: "sparkles")
+                    Picker(selection: $settings.aaLevel) {
+                        Text("关闭").tag(0)
+                        Text("4×").tag(4)
+                        Text("8×").tag(8)
+                        Text("16×").tag(16)
+                    } label: {
+                        Label("抗锯齿", systemImage: "sparkles")
+                    }
+                    Toggle(isOn: $settings.hideBackFaces) {
+                        Label("隐藏背面", systemImage: "square.on.square.dashed")
                     }
                     Toggle(isOn: $settings.showEdges) {
                         Label("显示边线", systemImage: "scribble")
@@ -23,7 +31,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("显示")
                 } footer: {
-                    Text("自适应刷新率会跟随屏幕上限（ProMotion 最高 120Hz），静止时停止重绘以省电。")
+                    Text("自适应刷新率会跟随屏幕上限（ProMotion 最高 120Hz），静止时停止重绘以省电。隐藏背面后只能看到朝向你的面，适合看装配体内部和腔体。")
                 }
 
                 Section("库") {

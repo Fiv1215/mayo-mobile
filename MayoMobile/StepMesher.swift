@@ -15,6 +15,26 @@ struct ConvertedMesh {
     var edgePositions: [Float] = []
     /// 内核按「面内光顺、面间硬棱」算好的法线，一一对应 positions
     var normals: [Float] = []
+    /// 装配体拆出来的每个实体，各自对应一段顶点/索引
+    var parts: [MeshPart] = []
+}
+
+struct MeshPart {
+    var name: String
+    var vertexOffset: Int
+    var vertexCount: Int
+    var indexOffset: Int
+    var indexCount: Int
+}
+
+struct PartMetadata: Codable {
+    var name: String
+    var vStart: Int
+    var vCount: Int
+    var iStart: Int
+    var iCount: Int
+    var eStart: Int
+    var eCount: Int
 }
 
 enum StepMeshError: LocalizedError {
@@ -123,6 +143,7 @@ final class StepMesher: NSObject, ObservableObject {
         let edgesLength: Int?
         let edgeVertices: Int?
         let normalsLength: Int?
+        let parts: [PartMetadata]?
         let error: String?
         let stage: String?
     }
@@ -201,7 +222,11 @@ final class StepMesher: NSObject, ObservableObject {
             triangles: indices.count / 3,
             milliseconds: meta.milliseconds ?? 0,
             edgePositions: edges,
-            normals: normals
+            normals: normals,
+            parts: (meta.parts ?? []).map {
+                MeshPart(name: $0.name, vertexOffset: $0.vStart, vertexCount: $0.vCount,
+                         indexOffset: $0.iStart, indexCount: $0.iCount)
+            }
         )
         MeshCache.save(mesh, for: url)
         status = ""
@@ -336,7 +361,7 @@ extension StepMesher: WKNavigationDelegate {
 // MARK: - 三角网格缓存：转一次，之后秒开
 
 enum MeshCache {
-    private static let magic = Array("MAYOMSG4".utf8)
+    private static let magic = Array("MAYOMSG5".utf8)
 
     static func cacheURL(for model: URL) -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -344,25 +369,38 @@ enum MeshCache {
     }
 
     static func load(for model: URL) -> ConvertedMesh? {
-        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 32 else { return nil }
+        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 36 else { return nil }
         guard Array(data.prefix(8)) == magic else { return nil }
 
-        var fields = [UInt32](repeating: 0, count: 6)
-        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<32) }
+        var fields = [UInt32](repeating: 0, count: 7)
+        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<36) }
         let faces = Int(fields[0]), triangles = Int(fields[1])
         let vertexCount = Int(fields[2]), indexCount = Int(fields[3])
         let edgeVertexCount = Int(fields[4]), normalVertexCount = Int(fields[5])
+        let partsLength = Int(fields[6])
         guard vertexCount > 0, indexCount > 0 else { return nil }
 
-        let positionEnd = 32 + vertexCount * 12
+        let partsStart = 36
+        let partsEnd = partsStart + partsLength
+        let positionEnd = partsEnd + vertexCount * 12
         let indexEnd = positionEnd + indexCount * 4
         let normalEnd = indexEnd + normalVertexCount * 12
         let expected = normalEnd + edgeVertexCount * 12
         guard data.count == expected else { return nil }
 
+        var parts: [MeshPart] = []
+        if partsLength > 0 {
+            let json = data.subdata(in: partsStart..<partsEnd)
+            let meta = (try? JSONDecoder().decode([PartMetadata].self, from: json)) ?? []
+            parts = meta.map {
+                MeshPart(name: $0.name, vertexOffset: $0.vStart, vertexCount: $0.vCount,
+                         indexOffset: $0.iStart, indexCount: $0.iCount)
+            }
+        }
+
         var positions = [Float](repeating: 0, count: vertexCount * 3)
         var indices = [UInt32](repeating: 0, count: indexCount)
-        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 32..<positionEnd) }
+        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: partsEnd..<positionEnd) }
         _ = indices.withUnsafeMutableBytes { data.copyBytes(to: $0, from: positionEnd..<indexEnd) }
 
         var normals = [Float]()
@@ -379,15 +417,22 @@ enum MeshCache {
 
         return ConvertedMesh(positions: positions, indices: indices, faces: faces,
                              triangles: triangles, milliseconds: 0,
-                             edgePositions: edges, normals: normals)
+                             edgePositions: edges, normals: normals, parts: parts)
     }
 
     static func save(_ mesh: ConvertedMesh, for model: URL) {
+        let partMeta = mesh.parts.map {
+            PartMetadata(name: $0.name, vStart: $0.vertexOffset, vCount: $0.vertexCount,
+                         iStart: $0.indexOffset, iCount: $0.indexCount, eStart: 0, eCount: 0)
+        }
+        let partsJSON = (try? JSONEncoder().encode(partMeta)) ?? Data()
+
         var data = Data(magic)
         let fields = [UInt32(mesh.faces), UInt32(mesh.triangles), UInt32(mesh.positions.count / 3),
                       UInt32(mesh.indices.count), UInt32(mesh.edgePositions.count / 3),
-                      UInt32(mesh.normals.count / 3)]
+                      UInt32(mesh.normals.count / 3), UInt32(partsJSON.count)]
         data.append(fields.withUnsafeBufferPointer { Data(buffer: $0) })
+        data.append(partsJSON)
         data.append(mesh.positions.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.indices.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.normals.withUnsafeBufferPointer { Data(buffer: $0) })
@@ -404,23 +449,43 @@ enum MeshCache {
 
 enum MeshFactory {
     static func geometry(from mesh: ConvertedMesh) -> SCNGeometry {
-        let count = mesh.positions.count / 3
-        // 内核已经按面算好法线：面内光顺、面间硬棱，杜绝自己融合出的「烂面」
-        let normals: [Float]
-        if mesh.normals.count == mesh.positions.count {
-            normals = mesh.normals
-        } else {
-            normals = smoothNormals(positions: mesh.positions, indices: mesh.indices, vertexCount: count)
+        geometry(from: mesh, part: nil)
+    }
+
+    /// 装配体里每个实体各建一份几何，共用同一份缓冲，只取自己那段
+    static func geometry(from mesh: ConvertedMesh, part: MeshPart?) -> SCNGeometry {
+        let vertexOffset = part?.vertexOffset ?? 0
+        let vertexCount = part?.vertexCount ?? (mesh.positions.count / 3)
+        let indexOffset = part?.indexOffset ?? 0
+        let indexCount = part?.indexCount ?? mesh.indices.count
+
+        let positionStart = vertexOffset * 3
+        let positionStop = min(positionStart + vertexCount * 3, mesh.positions.count)
+        let positions = Array(mesh.positions[positionStart..<positionStop])
+        let realCount = positions.count / 3
+
+        var indices = [UInt32](repeating: 0, count: indexCount)
+        for k in 0..<indexCount {
+            let value = mesh.indices[indexOffset + k]
+            indices[k] = value >= UInt32(vertexOffset) ? value - UInt32(vertexOffset) : value
         }
 
-        let positionData = mesh.positions.withUnsafeBufferPointer { Data(buffer: $0) }
+        // 内核已经按面算好法线：面内光顺、面间硬棱，杜绝自己融合出的「烂面」
+        var normals: [Float]
+        if mesh.normals.count == mesh.positions.count {
+            normals = Array(mesh.normals[positionStart..<positionStop])
+        } else {
+            normals = smoothNormals(positions: positions, indices: indices, vertexCount: realCount)
+        }
+
+        let positionData = positions.withUnsafeBufferPointer { Data(buffer: $0) }
         let normalData = normals.withUnsafeBufferPointer { Data(buffer: $0) }
-        let indexData = mesh.indices.withUnsafeBufferPointer { Data(buffer: $0) }
+        let indexData = indices.withUnsafeBufferPointer { Data(buffer: $0) }
 
         let positionSource = SCNGeometrySource(
             data: positionData,
             semantic: .vertex,
-            vectorCount: count,
+            vectorCount: realCount,
             usesFloatComponents: true,
             componentsPerVector: 3,
             bytesPerComponent: MemoryLayout<Float>.size,
@@ -430,7 +495,7 @@ enum MeshFactory {
         let normalSource = SCNGeometrySource(
             data: normalData,
             semantic: .normal,
-            vectorCount: count,
+            vectorCount: realCount,
             usesFloatComponents: true,
             componentsPerVector: 3,
             bytesPerComponent: MemoryLayout<Float>.size,
@@ -440,7 +505,7 @@ enum MeshFactory {
         let element = SCNGeometryElement(
             data: indexData,
             primitiveType: .triangles,
-            primitiveCount: mesh.indices.count / 3,
+            primitiveCount: indices.count / 3,
             bytesPerIndex: MemoryLayout<UInt32>.size
         )
 
