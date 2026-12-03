@@ -28,14 +28,14 @@ final class ViewerEngine: ObservableObject {
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.62, alpha: 1)
+        ambient.light?.color = UIColor(white: 0.52, alpha: 1)
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 780
+        key.light?.intensity = 900
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
         scene.rootNode.addChildNode(key)
 
@@ -43,7 +43,7 @@ final class ViewerEngine: ObservableObject {
         fill.light = SCNLight()
         fill.light?.type = .directional
         fill.light?.color = UIColor(white: 0.85, alpha: 1)
-        fill.light?.intensity = 320
+        fill.light?.intensity = 360
         fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
         scene.rootNode.addChildNode(fill)
 
@@ -119,10 +119,10 @@ final class ViewerEngine: ObservableObject {
             guard let geometry = n.geometry else { return }
             for material in geometry.materials {
                 material.lightingModel = .physicallyBased
-                material.metalness.contents = 0.05
-                material.roughness.contents = 0.55
+                material.metalness.contents = 0.0
+                material.roughness.contents = 0.62
                 if material.diffuse.contents == nil {
-                    material.diffuse.contents = UIColor(white: 0.80, alpha: 1)
+                    material.diffuse.contents = UIColor(white: 0.87, alpha: 1)
                 }
             }
         }
@@ -204,7 +204,7 @@ final class ViewerEngine: ObservableObject {
 
     func frameAll() {
         let (center, radius) = bounds
-        let distance = radius / tanf(.pi / 12) * 1.06
+        let distance = radius / tanf(.pi / 12) * 1.22
         cameraNode.position = SCNVector3(center.x, center.y, center.z + distance)
         cameraNode.look(at: center, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
     }
@@ -213,7 +213,7 @@ final class ViewerEngine: ObservableObject {
 
     func apply(_ view: StandardView) {
         let (center, radius) = bounds
-        let d = radius / tanf(.pi / 12) * 1.06
+        let d = radius / tanf(.pi / 12) * 1.22
         switch view {
         case .iso:    cameraNode.position = SCNVector3(center.x + d * 0.62, center.y + d * 0.55, center.z + d * 0.78)
         case .front:  cameraNode.position = SCNVector3(center.x, center.y, center.z + d)

@@ -62,6 +62,17 @@
     }
   }
 
+  function countFaces(oc, shape) {
+    var explorer = new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_FACE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    );
+    var n = 0;
+    for (; explorer.More(); explorer.Next()) n++;
+    return n;
+  }
+
   function extract(oc, shape, tolerance) {
     new oc.BRepMesh_IncrementalMesh_2(shape, tolerance, false, 0.5, true);
 
@@ -136,23 +147,27 @@
         diagonal = Math.sqrt(dx * dx + dy * dy + dz * dz);
       }
 
-      // 按模型尺寸自适应：大装配自动放粗，保证三角形数量在设备能扛的范围
+      // 容差按「尺寸 + 面数」自适应：小零件给到很细，保证曲面光顺；大装配自动放粗，守住三角形预算
+      var faceCount = countFaces(oc, shape);
       var tolerance = (typeof userTolerance === "number" && userTolerance > 0) ? userTolerance : 0.3;
-      if (diagonal > 0) {
-        var adaptive = Math.min(Math.max(diagonal * 0.0018, 0.05), 4.0);
-        if (isFinite(adaptive)) tolerance = adaptive;
+      if (diagonal > 0 && faceCount > 0) {
+        var ratio = 0.0006 * Math.sqrt(Math.max(1, faceCount / 300));
+        tolerance = Math.min(Math.max(diagonal * ratio, 0.03), 2.0);
       }
 
       stage = "mesh";
       var result = extract(oc, shape, tolerance);
-
       var triangles = result.indices.length / 3;
       var retried = false;
-      if (triangles > 600000) {
-        tolerance *= 2.5;
-        retried = true;
+
+      // 面数太多就再粗一档，避免手机上内存顶不住
+      var guard = 0;
+      while (triangles > 500000 && guard < 2) {
+        tolerance *= 1.8;
         result = extract(oc, shape, tolerance);
         triangles = result.indices.length / 3;
+        retried = true;
+        guard++;
       }
 
       if (!result.positions.length || !triangles) {

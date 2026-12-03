@@ -394,17 +394,48 @@ enum MeshFactory {
         let geometry = SCNGeometry(sources: [positionSource, normalSource], elements: [element])
         let material = SCNMaterial()
         material.lightingModel = .physicallyBased
-        material.diffuse.contents = UIColor(white: 0.82, alpha: 1)
-        material.metalness.contents = 0.05
-        material.roughness.contents = 0.5
+        material.diffuse.contents = UIColor(white: 0.87, alpha: 1)
+        material.metalness.contents = 0.0
+        material.roughness.contents = 0.62
         material.isDoubleSided = true
         geometry.materials = [material]
         return geometry
     }
 
-    /// 面积加权的顶点法线，PBR 下才不会看到三角面棱。
+    private struct PosKey: Hashable {
+        let x: Int32
+        let y: Int32
+        let z: Int32
+    }
+
+    private static func unit(_ x: Float, _ y: Float, _ z: Float) -> (Float, Float, Float)? {
+        let length = (x * x + y * y + z * z).squareRoot()
+        guard length > 1e-12 else { return nil }
+        return (x / length, y / length, z / length)
+    }
+
+    /// 顶点法线：
+    /// 1) 先在同一个曲面的三角面之间做面积加权平滑；
+    /// 2) 再按「同一位置」跨曲面融合，融合前用夹角判断——平滑过渡的地方接上，硬棱保持锋利。
+    /// 这样圆柱/放样面不会有面片棱，机加工平面也不会被抹圆。
     private static func smoothNormals(positions: [Float], indices: [UInt32], vertexCount: Int) -> [Float] {
-        var normals = [Float](repeating: 0, count: vertexCount * 3)
+        let triangleCount = indices.count / 3
+        guard triangleCount > 0, vertexCount > 0 else { return [] }
+
+        var minV = (Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude)
+        var maxV = (-Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude)
+        for v in 0..<vertexCount {
+            let x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2]
+            minV = (Swift.min(minV.0, x), Swift.min(minV.1, y), Swift.min(minV.2, z))
+            maxV = (Swift.max(maxV.0, x), Swift.max(maxV.1, y), Swift.max(maxV.2, z))
+        }
+        let dx = Double(maxV.0) - Double(minV.0)
+        let dy = Double(maxV.1) - Double(minV.1)
+        let dz = Double(maxV.2) - Double(minV.2)
+        let diagonal = (dx * dx + dy * dy + dz * dz).squareRoot()
+        let keyScale = 1e5 / Swift.max(diagonal, 1e-6)
+
+        var local = [Float](repeating: 0, count: vertexCount * 3)
         var i = 0
         while i + 2 < indices.count {
             let ia = Int(indices[i]), ib = Int(indices[i + 1]), ic = Int(indices[i + 2])
@@ -423,23 +454,64 @@ enum MeshFactory {
             let ny = uz * vx - ux * vz
             let nz = ux * vy - uy * vx
 
-            normals[a] += nx; normals[a + 1] += ny; normals[a + 2] += nz
-            normals[b] += nx; normals[b + 1] += ny; normals[b + 2] += nz
-            normals[c] += nx; normals[c + 1] += ny; normals[c + 2] += nz
+            local[a] += nx; local[a + 1] += ny; local[a + 2] += nz
+            local[b] += nx; local[b + 1] += ny; local[b + 2] += nz
+            local[c] += nx; local[c + 1] += ny; local[c + 2] += nz
         }
 
-        var k = 0
-        while k < normals.count {
-            let x = normals[k], y = normals[k + 1], z = normals[k + 2]
-            let length = (x * x + y * y + z * z).squareRoot()
-            if length > 0.000_001 {
-                normals[k] = x / length
-                normals[k + 1] = y / length
-                normals[k + 2] = z / length
-            } else {
-                normals[k] = 0; normals[k + 1] = 0; normals[k + 2] = 1
+        // 按位置把顶点分组，顶点数特别大时跳过跨面融合，保证速度
+        var normals = [Float](repeating: 0, count: vertexCount * 3)
+        if vertexCount > 700_000 {
+            for v in 0..<vertexCount {
+                if let n = unit(local[v * 3], local[v * 3 + 1], local[v * 3 + 2]) {
+                    normals[v * 3] = n.0; normals[v * 3 + 1] = n.1; normals[v * 3 + 2] = n.2
+                } else {
+                    normals[v * 3 + 2] = 1
+                }
             }
-            k += 3
+            return normals
+        }
+
+        var keys = [PosKey](repeating: PosKey(x: 0, y: 0, z: 0), count: vertexCount)
+        var groups = [PosKey: [Int32]]()
+        groups.reserveCapacity(vertexCount / 2)
+
+        for v in 0..<vertexCount {
+            let key = PosKey(
+                x: Int32((Double(positions[v * 3]) * keyScale).rounded()),
+                y: Int32((Double(positions[v * 3 + 1]) * keyScale).rounded()),
+                z: Int32((Double(positions[v * 3 + 2]) * keyScale).rounded())
+            )
+            keys[v] = key
+            groups[key, default: []].append(Int32(v))
+        }
+
+        var merged = [PosKey: (Float, Float, Float)]()
+        merged.reserveCapacity(groups.count)
+        for (key, members) in groups where members.count > 0 {
+            var sx: Float = 0, sy: Float = 0, sz: Float = 0
+            for member in members {
+                let v = Int(member)
+                sx += local[v * 3]; sy += local[v * 3 + 1]; sz += local[v * 3 + 2]
+            }
+            if let n = unit(sx, sy, sz) { merged[key] = n }
+        }
+
+        let creaseCosine: Float = 0.60    // 夹角小于约 53° 认为同一曲面，融合
+        for v in 0..<vertexCount {
+            let base = v * 3
+            guard let own = unit(local[base], local[base + 1], local[base + 2]) else {
+                normals[base + 2] = 1
+                continue
+            }
+            if let group = merged[keys[v]] {
+                let dot = own.0 * group.0 + own.1 * group.1 + own.2 * group.2
+                if dot >= creaseCosine {
+                    normals[base] = group.0; normals[base + 1] = group.1; normals[base + 2] = group.2
+                    continue
+                }
+            }
+            normals[base] = own.0; normals[base + 1] = own.1; normals[base + 2] = own.2
         }
         return normals
     }
