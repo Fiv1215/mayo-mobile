@@ -4,3 +4,9 @@ DerivedData/
 xcuserdata/
 .DS_Store
 MayoMobile.xcodeproj
+
+# CI 里从 npm 拉取的 OpenCASCADE 内核，不进仓库
+Web/oc.js
+Web/oc.wasm
+node_modules/
+package-lock.json

@@ -72,6 +72,25 @@ final class ViewerEngine: ObservableObject {
         }
     }
 
+    /// STEP 转换出来的三角网格直接喂给 SceneKit
+    func load(mesh: ConvertedMesh, showEdges: Bool) {
+        loadError = nil
+        contentRoot.childNodes.forEach { $0.removeFromParentNode() }
+        edgeNodes.removeAll()
+
+        let node = SCNNode(geometry: MeshFactory.geometry(from: mesh))
+        node.name = "实体"
+        contentRoot.addChildNode(node)
+        prepare(node)
+        if showEdges { rebuildEdges() }
+        nodeNames = ["实体"]
+        frameAll()
+    }
+
+    func report(_ message: String) {
+        loadError = message
+    }
+
     private static func makeSceneRoot(url: URL) throws -> SCNNode {
         let ext = url.pathExtension.lowercased()
         if ["stl", "obj", "ply"].contains(ext) {

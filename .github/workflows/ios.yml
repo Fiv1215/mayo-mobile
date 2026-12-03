@@ -20,6 +20,19 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Fetch OpenCASCADE (WASM)
+        run: |
+          set -e
+          mkdir -p Web
+          if [ ! -f Web/oc.js ] || [ ! -f Web/oc.wasm ]; then
+            npm install opencascade.js@1.1.1 --no-audit --no-fund --loglevel=error
+            sed 's/^export default opencascade;$/window.OCCT = opencascade;/' \
+              node_modules/opencascade.js/dist/opencascade.wasm.js > Web/oc.js
+            cp node_modules/opencascade.js/dist/opencascade.wasm.wasm Web/oc.wasm
+          fi
+          ls -lh Web
+          tail -n 1 Web/oc.js
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -46,6 +59,8 @@ jobs:
         run: |
           set -e
           ls -la build/MayoMobile.xcarchive/Products/Applications
+          echo "--- Web 资源 ---"
+          ls -lh build/MayoMobile.xcarchive/Products/Applications/MayoMobile.app/Web
           mkdir -p build/Payload
           cp -R build/MayoMobile.xcarchive/Products/Applications/MayoMobile.app build/Payload/
           cd build && zip -qry MayoMobile-unsigned.ipa Payload

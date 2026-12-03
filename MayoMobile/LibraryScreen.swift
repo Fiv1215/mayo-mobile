@@ -125,7 +125,7 @@ private struct EmptyLibraryCard: View {
                 Text("还没有模型")
                     .font(Theme.title(17))
                     .foregroundStyle(Theme.label)
-                Text("支持 STL、OBJ、USDZ、DAE")
+                Text("支持 STEP、STL、OBJ、USDZ、DAE")
                     .font(Theme.body(13))
                     .foregroundStyle(Theme.tertiary)
             }

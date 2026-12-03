@@ -8,10 +8,12 @@ struct ViewerScreen: View {
     let item: ModelItem
 
     @StateObject private var engine = ViewerEngine()
+    @StateObject private var mesher = StepMesher()
     @State private var showTree = false
     @State private var showWireframe = false
     @State private var isLoaded = false
     @State private var hidden: Set<Int> = []
+    @State private var errorText: String?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -21,9 +23,16 @@ struct ViewerScreen: View {
                 SceneViewport(engine: engine)
                     .ignoresSafeArea()
             } else {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(Theme.secondary)
+                VStack(spacing: 14) {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(Theme.secondary)
+                    if !mesher.status.isEmpty {
+                        Text(mesher.status)
+                            .font(Theme.body(13))
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                }
             }
 
             topBar
@@ -40,8 +49,26 @@ struct ViewerScreen: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .task {
-            engine.load(url: item.url, showEdges: settings.showEdges && !showWireframe)
+            if item.needsConversion {
+                do {
+                    let mesh = try await mesher.convert(url: item.url)
+                    engine.load(mesh: mesh, showEdges: settings.showEdges && !showWireframe)
+                } catch {
+                    engine.report(error.localizedDescription)
+                    errorText = error.localizedDescription
+                }
+            } else {
+                engine.load(url: item.url, showEdges: settings.showEdges && !showWireframe)
+            }
             isLoaded = true
+        }
+        .alert("无法打开", isPresented: Binding(
+            get: { errorText != nil },
+            set: { if !$0 { errorText = nil } }
+        )) {
+            Button("好", role: .cancel) { errorText = nil }
+        } message: {
+            Text(errorText ?? "")
         }
         .sheet(isPresented: $showTree) {
             ModelTreeSheet(

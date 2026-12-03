@@ -16,6 +16,9 @@ struct ModelItem: Identifiable, Hashable {
     var name: String { url.deletingPathExtension().lastPathComponent }
     var ext: String { url.pathExtension.uppercased() }
 
+    /// STEP 需要先用内置内核转成三角网格
+    var needsConversion: Bool { ModelLibrary.convertFormats.contains(url.pathExtension.lowercased()) }
+
     var subtitle: String {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let kb = Double(size) / 1024
@@ -28,7 +31,10 @@ final class ModelLibrary: ObservableObject {
     @Published var items: [ModelItem] = []
     @Published var lastError: String?
 
-    static let supported: [String] = ["stl", "obj", "usdz", "usd", "dae", "scn", "ply"]
+    static let directFormats: [String] = ["stl", "obj", "usdz", "usd", "dae", "scn", "ply"]
+    /// 内置 B-rep 内核（OpenCASCADE 编成 WebAssembly）现场三角化
+    static let convertFormats: [String] = ["step", "stp"]
+    static let supported: [String] = directFormats + convertFormats
 
     private var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -60,11 +66,7 @@ final class ModelLibrary: ObservableObject {
 
         let ext = source.pathExtension.lowercased()
         guard Self.supported.contains(ext) else {
-            if ["step", "stp"].contains(ext) {
-                lastError = "iOS 端没有 B-rep 内核，无法直接解析 STEP。请用桌面版 Mayo 打开该文件，选择「文件 → 导出三维模型」导出为 STL 或 USDZ，再在这里导入。"
-            } else {
-                lastError = "暂不支持 .\(ext) 格式。支持 STL / OBJ / PLY / USDZ / DAE。"
-            }
+            lastError = "暂不支持 .\(ext) 格式。支持 STEP / STL / OBJ / PLY / USDZ / DAE。"
             return nil
         }
 
@@ -83,6 +85,7 @@ final class ModelLibrary: ObservableObject {
     }
 
     func delete(_ item: ModelItem) {
+        MeshCache.remove(for: item.url)
         try? FileManager.default.removeItem(at: item.url)
         reload()
     }
