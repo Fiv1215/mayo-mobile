@@ -217,25 +217,22 @@
         diagonal = Math.sqrt(dx * dx + dy * dy + dz * dz);
       }
 
-      // 容差按「尺寸 + 面数」自适应：小零件给到很细，保证曲面光顺；大装配自动放粗，守住三角形预算
+      // 弦高误差按 0.01mm 走（用户指定），只有三角面数撑不住手机内存时才逐级放宽
       var faceCount = countFaces(oc, shape);
-      var tolerance = (typeof userTolerance === "number" && userTolerance > 0) ? userTolerance : 0.3;
-      if (diagonal > 0 && faceCount > 0) {
-        var ratio = 0.00018 * Math.sqrt(Math.max(1, faceCount / 400));
-        tolerance = Math.min(Math.max(diagonal * ratio, 0.01), 1.5);
-      }
+      var tolerance = 0.01;
+      if (typeof userTolerance === "number" && userTolerance > 0) tolerance = userTolerance;
+      if (diagonal > 0 && diagonal * 1e-6 > tolerance) tolerance = diagonal * 1e-6; // 极端小模型兜底
 
-      stage = "mesh";
       var faceCountTotal = faceCount;
       var wantEdges = faceCountTotal <= 4000;
       var result = extract(oc, shape, tolerance, wantEdges);
       var triangles = result.indices.length / 3;
       var retried = false;
 
-      // 面数太多就再粗一档，避免手机上内存顶不住
+      var budget = 900000;
       var guard = 0;
-      while (triangles > 500000 && guard < 2) {
-        tolerance *= 1.8;
+      while (triangles > budget && guard < 5) {
+        tolerance *= 1.7;
         result = extract(oc, shape, tolerance, wantEdges);
         triangles = result.indices.length / 3;
         retried = true;

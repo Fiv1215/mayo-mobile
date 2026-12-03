@@ -336,7 +336,7 @@ extension StepMesher: WKNavigationDelegate {
 // MARK: - 三角网格缓存：转一次，之后秒开
 
 enum MeshCache {
-    private static let magic = Array("MAYOMSG3".utf8)
+    private static let magic = Array("MAYOMSG4".utf8)
 
     static func cacheURL(for model: URL) -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
