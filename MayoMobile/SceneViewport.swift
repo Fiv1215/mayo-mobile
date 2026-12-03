@@ -15,7 +15,9 @@ final class ViewerEngine: ObservableObject {
     @Published private(set) var loadError: String?
 
     // 相机用「轨道参数」维护，手势与预置视图都改这几个量，避免直接摆机位产生的别扭感
-    private var center = SCNVector3Zero
+    /// 旋转轴固定为零件自身中心，平移只改相机侧向偏移，转起来不会甩出去
+    private var pivot = SCNVector3Zero
+    private var shift = SIMD3<Float>(repeating: 0)
     private var distance: Float = 240
     /// 相机朝向用四元数维护，纵轴可以一直翻，没有卡死的天花板
     private var orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
@@ -40,14 +42,14 @@ final class ViewerEngine: ObservableObject {
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.50, alpha: 1)
+        ambient.light?.color = UIColor(white: 0.46, alpha: 1)
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 820
+        key.light?.intensity = 560
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
         scene.rootNode.addChildNode(key)
 
@@ -55,7 +57,7 @@ final class ViewerEngine: ObservableObject {
         fill.light = SCNLight()
         fill.light?.type = .directional
         fill.light?.color = UIColor(white: 0.9, alpha: 1)
-        fill.light?.intensity = 300
+        fill.light?.intensity = 190
         fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
         scene.rootNode.addChildNode(fill)
 
@@ -96,7 +98,36 @@ final class ViewerEngine: ObservableObject {
         prepare(node)
         if showEdges { rebuildEdges() }
         nodeNames = ["实体"]
-        frameAll()
+
+        // 旋转轴和取景都直接用零件自身的包围盒中心，不用等 SceneKit 算 boundingBox
+        if let (newPivot, radius) = Self.boundsOf(positions: mesh.positions) {
+            pivot = newPivot
+            shift = .zero
+            modelRadius = radius
+            distance = fitDistance
+            didAutoFrame = true
+            updateCamera()
+        } else {
+            frameAll()
+        }
+    }
+
+    /// 直接从顶点数据算包围盒中心与半径（世界坐标 = 顶点坐标，网格节点没有额外变换）
+    private static func boundsOf(positions: [Float]) -> (SCNVector3, Float)? {
+        guard positions.count >= 3 else { return nil }
+        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        var i = 0
+        while i + 2 < positions.count {
+            let p = SIMD3<Float>(positions[i], positions[i + 1], positions[i + 2])
+            lo = simd_min(lo, p)
+            hi = simd_max(hi, p)
+            i += 3
+        }
+        guard lo.x <= hi.x else { return nil }
+        let center = (lo + hi) / 2
+        let radius = max(simd_length(hi - lo) / 2, 0.001)
+        return (SCNVector3(center.x, center.y, center.z), radius)
     }
 
     func report(_ message: String) {
@@ -137,7 +168,7 @@ final class ViewerEngine: ObservableObject {
             for material in geometry.materials {
                 material.lightingModel = .lambert
                 material.specular.contents = UIColor(white: 0.02, alpha: 1)
-                material.diffuse.contents = UIColor(white: 0.90, alpha: 1)
+                material.diffuse.contents = UIColor(white: 0.94, alpha: 1)
             }
         }
     }
@@ -238,8 +269,8 @@ final class ViewerEngine: ObservableObject {
     }
 
     private func updateCamera() {
-        let offset = orientation.act(SIMD3<Float>(0, 0, distance))
-        cameraNode.simdPosition = SIMD3<Float>(center.x, center.y, center.z) + offset
+        let offset = orientation.act(shift + SIMD3<Float>(0, 0, distance))
+        cameraNode.simdPosition = SIMD3<Float>(pivot.x, pivot.y, pivot.z) + offset
         cameraNode.simdOrientation = orientation
     }
 
@@ -269,7 +300,8 @@ final class ViewerEngine: ObservableObject {
 
     func frameAll() {
         let (newCenter, radius) = bounds
-        center = newCenter
+        pivot = newCenter
+        shift = .zero
         modelRadius = radius
         distance = fitDistance
         didAutoFrame = true
@@ -293,12 +325,8 @@ final class ViewerEngine: ObservableObject {
         let halfFov = Float(cameraNode.camera?.fieldOfView ?? 32) * .pi / 360
         let worldPerPoint = 2 * distance * tanf(halfFov) / viewHeight
 
-        let right = orientation.act(SIMD3<Float>(1, 0, 0))
-        let up = orientation.act(SIMD3<Float>(0, 1, 0))
-
-        center.x += (-right.x * dx + up.x * dy) * worldPerPoint
-        center.y += (-right.y * dx + up.y * dy) * worldPerPoint
-        center.z += (-right.z * dx + up.z * dy) * worldPerPoint
+        shift.x += (-dx) * worldPerPoint
+        shift.y += dy * worldPerPoint
         updateCamera()
     }
 

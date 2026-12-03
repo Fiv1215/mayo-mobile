@@ -13,6 +13,8 @@ struct ConvertedMesh {
     let milliseconds: Int
     /// B-rep 面边界折线，成对的顶点坐标（x,y,z, x,y,z…），用来画 CAD 那种棱线
     var edgePositions: [Float] = []
+    /// 内核按「面内光顺、面间硬棱」算好的法线，一一对应 positions
+    var normals: [Float] = []
 }
 
 enum StepMeshError: LocalizedError {
@@ -120,6 +122,7 @@ final class StepMesher: NSObject, ObservableObject {
         let indicesLength: Int?
         let edgesLength: Int?
         let edgeVertices: Int?
+        let normalsLength: Int?
         let error: String?
         let stage: String?
     }
@@ -161,6 +164,8 @@ final class StepMesher: NSObject, ObservableObject {
         let idxB64 = try await pull(view, which: "i", total: indexChars)
         let edgeChars = meta.edgesLength ?? 0
         let edgeB64 = edgeChars > 0 ? try await pull(view, which: "e", total: edgeChars) : ""
+        let normalChars = meta.normalsLength ?? 0
+        let normalB64 = normalChars > 0 ? try await pull(view, which: "n", total: normalChars) : ""
 
         _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:])
 
@@ -183,13 +188,20 @@ final class StepMesher: NSObject, ObservableObject {
             _ = edges.withUnsafeMutableBytes { edgeData.copyBytes(to: $0) }
         }
 
+        var normals = [Float]()
+        if let normalData = Data(base64Encoded: normalB64), !normalData.isEmpty {
+            normals = [Float](repeating: 0, count: normalData.count / 4)
+            _ = normals.withUnsafeMutableBytes { normalData.copyBytes(to: $0) }
+        }
+
         let mesh = ConvertedMesh(
             positions: positions,
             indices: indices,
             faces: meta.faces ?? 0,
             triangles: indices.count / 3,
             milliseconds: meta.milliseconds ?? 0,
-            edgePositions: edges
+            edgePositions: edges,
+            normals: normals
         )
         MeshCache.save(mesh, for: url)
         status = ""
@@ -324,7 +336,7 @@ extension StepMesher: WKNavigationDelegate {
 // MARK: - 三角网格缓存：转一次，之后秒开
 
 enum MeshCache {
-    private static let magic = Array("MAYOMSG2".utf8)
+    private static let magic = Array("MAYOMSG3".utf8)
 
     static func cacheURL(for model: URL) -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -332,42 +344,53 @@ enum MeshCache {
     }
 
     static func load(for model: URL) -> ConvertedMesh? {
-        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 28 else { return nil }
+        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 32 else { return nil }
         guard Array(data.prefix(8)) == magic else { return nil }
 
-        var fields = [UInt32](repeating: 0, count: 5)
-        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<28) }
+        var fields = [UInt32](repeating: 0, count: 6)
+        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<32) }
         let faces = Int(fields[0]), triangles = Int(fields[1])
-        let vertexCount = Int(fields[2]), indexCount = Int(fields[3]), edgeVertexCount = Int(fields[4])
+        let vertexCount = Int(fields[2]), indexCount = Int(fields[3])
+        let edgeVertexCount = Int(fields[4]), normalVertexCount = Int(fields[5])
         guard vertexCount > 0, indexCount > 0 else { return nil }
 
-        let positionEnd = 28 + vertexCount * 12
+        let positionEnd = 32 + vertexCount * 12
         let indexEnd = positionEnd + indexCount * 4
-        let expected = indexEnd + edgeVertexCount * 12
+        let normalEnd = indexEnd + normalVertexCount * 12
+        let expected = normalEnd + edgeVertexCount * 12
         guard data.count == expected else { return nil }
 
         var positions = [Float](repeating: 0, count: vertexCount * 3)
         var indices = [UInt32](repeating: 0, count: indexCount)
-        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 28..<positionEnd) }
+        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 32..<positionEnd) }
         _ = indices.withUnsafeMutableBytes { data.copyBytes(to: $0, from: positionEnd..<indexEnd) }
+
+        var normals = [Float]()
+        if normalVertexCount > 0 {
+            normals = [Float](repeating: 0, count: normalVertexCount * 3)
+            _ = normals.withUnsafeMutableBytes { data.copyBytes(to: $0, from: indexEnd..<normalEnd) }
+        }
 
         var edges = [Float]()
         if edgeVertexCount > 0 {
             edges = [Float](repeating: 0, count: edgeVertexCount * 3)
-            _ = edges.withUnsafeMutableBytes { data.copyBytes(to: $0, from: indexEnd..<expected) }
+            _ = edges.withUnsafeMutableBytes { data.copyBytes(to: $0, from: normalEnd..<expected) }
         }
 
         return ConvertedMesh(positions: positions, indices: indices, faces: faces,
-                             triangles: triangles, milliseconds: 0, edgePositions: edges)
+                             triangles: triangles, milliseconds: 0,
+                             edgePositions: edges, normals: normals)
     }
 
     static func save(_ mesh: ConvertedMesh, for model: URL) {
         var data = Data(magic)
         let fields = [UInt32(mesh.faces), UInt32(mesh.triangles), UInt32(mesh.positions.count / 3),
-                      UInt32(mesh.indices.count), UInt32(mesh.edgePositions.count / 3)]
+                      UInt32(mesh.indices.count), UInt32(mesh.edgePositions.count / 3),
+                      UInt32(mesh.normals.count / 3)]
         data.append(fields.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.positions.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.indices.withUnsafeBufferPointer { Data(buffer: $0) })
+        data.append(mesh.normals.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.edgePositions.withUnsafeBufferPointer { Data(buffer: $0) })
         try? data.write(to: cacheURL(for: model), options: .atomic)
     }
@@ -382,7 +405,13 @@ enum MeshCache {
 enum MeshFactory {
     static func geometry(from mesh: ConvertedMesh) -> SCNGeometry {
         let count = mesh.positions.count / 3
-        let normals = smoothNormals(positions: mesh.positions, indices: mesh.indices, vertexCount: count)
+        // 内核已经按面算好法线：面内光顺、面间硬棱，杜绝自己融合出的「烂面」
+        let normals: [Float]
+        if mesh.normals.count == mesh.positions.count {
+            normals = mesh.normals
+        } else {
+            normals = smoothNormals(positions: mesh.positions, indices: mesh.indices, vertexCount: count)
+        }
 
         let positionData = mesh.positions.withUnsafeBufferPointer { Data(buffer: $0) }
         let normalData = normals.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -418,7 +447,7 @@ enum MeshFactory {
         let geometry = SCNGeometry(sources: [positionSource, normalSource], elements: [element])
         let material = SCNMaterial()
         material.lightingModel = .lambert
-        material.diffuse.contents = UIColor(white: 0.90, alpha: 1)
+        material.diffuse.contents = UIColor(white: 0.94, alpha: 1)
         material.specular.contents = UIColor(white: 0.02, alpha: 1)
         material.isDoubleSided = true
         geometry.materials = [material]

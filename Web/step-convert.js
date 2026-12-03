@@ -8,6 +8,7 @@
   var positionsBase64 = "";
   var indicesBase64 = "";
   var edgesBase64 = "";
+  var normalsBase64 = "";
 
   function base64ToBytes(b64) {
     var bin = atob(b64);
@@ -86,6 +87,7 @@
 
     var positions = [];
     var indices = [];
+    var normals = [];
     var edgePositions = [];
     var base = 0;
     var faces = 0;
@@ -122,6 +124,33 @@
           indices.push(i1, i2, i3);
         }
       }
+      // 法线按「面内」累积：一张面自己光顺，面与面之间保持硬棱 —— 这正是 CAD 的着色方式
+      var nx = new Float64Array(nbNodes);
+      var ny = new Float64Array(nbNodes);
+      var nz = new Float64Array(nbNodes);
+      for (var t2 = 1; t2 <= nbTris; t2++) {
+        var tri2 = tri.Triangle(t2);
+        var a2 = tri2.Value(1), b2 = tri2.Value(2), c2 = tri2.Value(3);
+        if (reversed) { var tmp = b2; b2 = c2; c2 = tmp; }
+        var ax = positions[(base + a2 - 1) * 3], ay = positions[(base + a2 - 1) * 3 + 1], az = positions[(base + a2 - 1) * 3 + 2];
+        var bx = positions[(base + b2 - 1) * 3], by = positions[(base + b2 - 1) * 3 + 1], bz = positions[(base + b2 - 1) * 3 + 2];
+        var cx = positions[(base + c2 - 1) * 3], cy = positions[(base + c2 - 1) * 3 + 1], cz = positions[(base + c2 - 1) * 3 + 2];
+        var ux = bx - ax, uy = by - ay, uz = bz - az;
+        var vx = cx - ax, vy = cy - ay, vz = cz - az;
+        var fx = uy * vz - uz * vy;
+        var fy = uz * vx - ux * vz;
+        var fz = ux * vy - uy * vx;   // 长度即面积 × 2，天然带面积权重
+        if (fx * fx + fy * fy + fz * fz < 1e-20) continue;
+        nx[a2 - 1] += fx; ny[a2 - 1] += fy; nz[a2 - 1] += fz;
+        nx[b2 - 1] += fx; ny[b2 - 1] += fy; nz[b2 - 1] += fz;
+        nx[c2 - 1] += fx; ny[c2 - 1] += fy; nz[c2 - 1] += fz;
+      }
+      for (var k = 0; k < nbNodes; k++) {
+        var len = Math.sqrt(nx[k] * nx[k] + ny[k] * ny[k] + nz[k] * nz[k]);
+        if (len < 1e-12) { normals.push(0, 0, 1); }
+        else { normals.push(nx[k] / len, ny[k] / len, nz[k] / len); }
+      }
+
       // 一张面内部只被一个三角面用到的边，就是这张面的边界 —— 也就是 CAD 里的棱
       if (wantEdges) {
         var usage = new Map();
@@ -152,7 +181,7 @@
       base += nbNodes;
     }
 
-    return { positions: positions, indices: indices, faces: faces, edges: edgePositions };
+    return { positions: positions, indices: indices, normals: normals, faces: faces, edges: edgePositions };
   }
 
   window.mayoBegin = async function (inputBase64, userTolerance) {
@@ -221,9 +250,11 @@
       var posArray = new Float32Array(result.positions);
       var idxArray = new Uint32Array(result.indices);
       var edgeArray = new Float32Array(result.edges || []);
+      var normalArray = new Float32Array(result.normals || []);
       positionsBase64 = bytesToBase64(new Uint8Array(posArray.buffer));
       indicesBase64 = bytesToBase64(new Uint8Array(idxArray.buffer));
       edgesBase64 = bytesToBase64(new Uint8Array(edgeArray.buffer));
+      normalsBase64 = bytesToBase64(new Uint8Array(normalArray.buffer));
 
       try { reader.delete(); } catch (e) {}
       try { oc.FS.unlink("/in.step"); } catch (e) {}
@@ -243,19 +274,22 @@
         positionsLength: positionsBase64.length,
         indicesLength: indicesBase64.length,
         edgesLength: edgesBase64.length,
+        normalsLength: normalsBase64.length,
         edgeVertices: edgeArray.length / 3
       });
     } catch (e) {
       positionsBase64 = "";
       indicesBase64 = "";
       edgesBase64 = "";
+      normalsBase64 = "";
       var message = (e && e.message) ? e.message : String(e);
       return JSON.stringify({ ok: false, stage: stage, error: message });
     }
   };
 
   window.mayoChunk = function (which, start, length) {
-    var source = which === "e" ? edgesBase64 : (which === "i" ? indicesBase64 : positionsBase64);
+    var source = which === "e" ? edgesBase64
+      : (which === "n" ? normalsBase64 : (which === "i" ? indicesBase64 : positionsBase64));
     return source.slice(start, start + length);
   };
 
@@ -263,6 +297,7 @@
     positionsBase64 = "";
     indicesBase64 = "";
     edgesBase64 = "";
+    normalsBase64 = "";
     stage = "idle";
     return "ok";
   };
