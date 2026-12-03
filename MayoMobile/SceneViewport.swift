@@ -1,5 +1,6 @@
 import SwiftUI
 import SceneKit
+import simd
 import ModelIO
 import SceneKit.ModelIO
 
@@ -16,9 +17,11 @@ final class ViewerEngine: ObservableObject {
     // 相机用「轨道参数」维护，手势与预置视图都改这几个量，避免直接摆机位产生的别扭感
     private var center = SCNVector3Zero
     private var distance: Float = 240
-    private var yaw: Float = 0.62
-    private var pitch: Float = 0.42
+    /// 相机朝向用四元数维护，纵轴可以一直翻，没有卡死的天花板
+    private var orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     private var modelRadius: Float = 100
+    private var viewSize = SIMD2<Float>(390, 844)
+    private var didAutoFrame = false
 
     private var edgeNodes: [SCNNode] = []
     private var creaseEdges: SCNGeometry?
@@ -37,14 +40,14 @@ final class ViewerEngine: ObservableObject {
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.42, alpha: 1)
+        ambient.light?.color = UIColor(white: 0.50, alpha: 1)
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 980
+        key.light?.intensity = 820
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
         scene.rootNode.addChildNode(key)
 
@@ -52,11 +55,12 @@ final class ViewerEngine: ObservableObject {
         fill.light = SCNLight()
         fill.light?.type = .directional
         fill.light?.color = UIColor(white: 0.9, alpha: 1)
-        fill.light?.intensity = 260
+        fill.light?.intensity = 300
         fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
         scene.rootNode.addChildNode(fill)
 
-        scene.background.contents = UIColor(white: 0.945, alpha: 1)
+        scene.background.contents = UIColor(white: 0.93, alpha: 1)
+        setView(yaw: 0.62, pitch: 0.42)
         updateCamera()
     }
 
@@ -131,12 +135,9 @@ final class ViewerEngine: ObservableObject {
         node.enumerateHierarchy { n, _ in
             guard let geometry = n.geometry else { return }
             for material in geometry.materials {
-                material.lightingModel = .physicallyBased
-                material.metalness.contents = 0.0
-                material.roughness.contents = 0.62
-                if material.diffuse.contents == nil {
-                    material.diffuse.contents = UIColor(white: 0.87, alpha: 1)
-                }
+                material.lightingModel = .lambert
+                material.specular.contents = UIColor(white: 0.02, alpha: 1)
+                material.diffuse.contents = UIColor(white: 0.90, alpha: 1)
             }
         }
     }
@@ -151,8 +152,10 @@ final class ViewerEngine: ObservableObject {
         if let geometry = creaseEdges {
             let material = SCNMaterial()
             material.lightingModel = .constant
-            material.diffuse.contents = UIColor(white: 0.30, alpha: 1)
-            material.writesToDepthBuffer = true
+            material.diffuse.contents = UIColor(white: 0.16, alpha: 1)
+            material.writesToDepthBuffer = false
+            material.readsFromDepthBuffer = true
+            material.isDoubleSided = true
             geometry.materials = [material]
 
             let node = SCNNode(geometry: geometry)
@@ -235,18 +238,33 @@ final class ViewerEngine: ObservableObject {
     }
 
     private func updateCamera() {
-        let cp = cos(pitch), sp = sin(pitch)
-        cameraNode.position = SCNVector3(
-            center.x + distance * cp * sin(yaw),
-            center.y + distance * sp,
-            center.z + distance * cp * cos(yaw)
-        )
-        cameraNode.look(at: center, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+        let offset = orientation.act(SIMD3<Float>(0, 0, distance))
+        cameraNode.simdPosition = SIMD3<Float>(center.x, center.y, center.z) + offset
+        cameraNode.simdOrientation = orientation
+    }
+
+    private func setView(yaw: Float, pitch: Float) {
+        orientation = simd_quatf(angle: yaw, axis: [0, 1, 0])
+            * simd_quatf(angle: -pitch, axis: [1, 0, 0])
     }
 
     private var fitDistance: Float {
-        let halfFov = Float(cameraNode.camera?.fieldOfView ?? 32) * .pi / 360
-        return modelRadius / tanf(halfFov) * 1.18
+        let fovY = Float(cameraNode.camera?.fieldOfView ?? 32) * .pi / 180
+        let aspect = max(viewSize.x, 1) / max(viewSize.y, 1)
+        let fovX = 2 * atanf(tanf(fovY / 2) * aspect)
+        let fov = min(fovY, fovX)          // 竖屏时横向视野更窄，按它算才不会左右切边
+        return modelRadius / sinf(fov / 2) * 1.16
+    }
+
+    func updateViewportSize(_ size: CGSize) {
+        guard size.width > 1, size.height > 1 else { return }
+        let next = SIMD2<Float>(Float(size.width), Float(size.height))
+        guard next != viewSize else { return }
+        viewSize = next
+        if didAutoFrame {
+            distance = fitDistance
+            updateCamera()
+        }
     }
 
     func frameAll() {
@@ -254,6 +272,7 @@ final class ViewerEngine: ObservableObject {
         center = newCenter
         modelRadius = radius
         distance = fitDistance
+        didAutoFrame = true
         updateCamera()
     }
 
@@ -261,8 +280,10 @@ final class ViewerEngine: ObservableObject {
 
     /// 单指拖 = 绕模型转
     func orbit(dx: Float, dy: Float) {
-        yaw += dx * 0.0062
-        pitch = min(max(pitch + dy * 0.0062, -1.45), 1.45)
+        let k: Float = 0.0072
+        let yawQ = simd_quatf(angle: -dx * k, axis: [0, 1, 0])   // 右滑 → 零件往右转
+        let pitchQ = simd_quatf(angle: -dy * k, axis: [1, 0, 0])
+        orientation = simd_normalize(yawQ * orientation * pitchQ)
         updateCamera()
     }
 
@@ -272,13 +293,8 @@ final class ViewerEngine: ObservableObject {
         let halfFov = Float(cameraNode.camera?.fieldOfView ?? 32) * .pi / 360
         let worldPerPoint = 2 * distance * tanf(halfFov) / viewHeight
 
-        let forward = Self.normalize(SCNVector3(center.x - cameraNode.position.x,
-                                                center.y - cameraNode.position.y,
-                                                center.z - cameraNode.position.z))
-        let right = Self.normalize(SCNVector3(-forward.z, 0, forward.x))
-        let up = SCNVector3(right.y * forward.z - right.z * forward.y,
-                            right.z * forward.x - right.x * forward.z,
-                            right.x * forward.y - right.y * forward.x)
+        let right = orientation.act(SIMD3<Float>(1, 0, 0))
+        let up = orientation.act(SIMD3<Float>(0, 1, 0))
 
         center.x += (-right.x * dx + up.x * dy) * worldPerPoint
         center.y += (-right.y * dx + up.y * dy) * worldPerPoint
@@ -304,10 +320,10 @@ final class ViewerEngine: ObservableObject {
 
     func apply(_ view: StandardView) {
         switch view {
-        case .iso:   yaw = 0.62; pitch = 0.42
-        case .front: yaw = 0; pitch = 0
-        case .top:   yaw = 0; pitch = 1.45
-        case .side:  yaw = .pi / 2; pitch = 0
+        case .iso:   setView(yaw: 0.62, pitch: 0.42)
+        case .front: setView(yaw: 0, pitch: 0)
+        case .top:   setView(yaw: 0, pitch: 1.45)
+        case .side:  setView(yaw: .pi / 2, pitch: 0)
         }
         distance = fitDistance
         updateCamera()
@@ -397,7 +413,7 @@ struct SceneViewport: UIViewRepresentable {
         view.engine = engine
         view.scene = engine.scene
         view.pointOfView = engine.cameraNode
-        view.backgroundColor = UIColor(white: 0.945, alpha: 1)
+        view.backgroundColor = UIColor(white: 0.93, alpha: 1)
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.antialiasingMode = settings.antialias4x ? .multisampling4X : .none
@@ -409,6 +425,7 @@ struct SceneViewport: UIViewRepresentable {
 
     func updateUIView(_ view: OrbitSCNView, context: Context) {
         view.engine = engine
+        engine.updateViewportSize(view.bounds.size)
         view.antialiasingMode = settings.antialias4x ? .multisampling4X : .none
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.pointOfView = engine.cameraNode

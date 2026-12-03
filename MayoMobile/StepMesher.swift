@@ -417,10 +417,9 @@ enum MeshFactory {
 
         let geometry = SCNGeometry(sources: [positionSource, normalSource], elements: [element])
         let material = SCNMaterial()
-        material.lightingModel = .physicallyBased
-        material.diffuse.contents = UIColor(white: 0.87, alpha: 1)
-        material.metalness.contents = 0.0
-        material.roughness.contents = 0.62
+        material.lightingModel = .lambert
+        material.diffuse.contents = UIColor(white: 0.90, alpha: 1)
+        material.specular.contents = UIColor(white: 0.02, alpha: 1)
         material.isDoubleSided = true
         geometry.materials = [material]
         return geometry
