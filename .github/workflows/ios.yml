@@ -5,15 +5,20 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_15.4.app || sudo xcode-select -s /Applications/Xcode.app
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -23,6 +28,7 @@ jobs:
 
       - name: Archive (unsigned)
         run: |
+          set -o pipefail
           xcodebuild \
             -project MayoMobile.xcodeproj \
             -scheme MayoMobile \
@@ -34,7 +40,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             EXPANDED_CODE_SIGN_IDENTITY="" \
-            archive
+            archive 2>&1 | tail -60
 
       - name: Package unsigned ipa
         run: |
@@ -42,12 +48,20 @@ jobs:
           ls -la build/MayoMobile.xcarchive/Products/Applications
           mkdir -p build/Payload
           cp -R build/MayoMobile.xcarchive/Products/Applications/MayoMobile.app build/Payload/
-          cd build
-          zip -qry MayoMobile-unsigned.ipa Payload
+          cd build && zip -qry MayoMobile-unsigned.ipa Payload
           ls -lh MayoMobile-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:
           name: MayoMobile-unsigned-ipa
           path: build/MayoMobile-unsigned.ipa
-          retention-days: 7
+          retention-days: 30
+
+      - name: Publish release (direct download link)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Mayo Mobile 最新构建
+          body: 未签名 ipa，用 Sideloadly / AltStore 自签安装。
+          files: build/MayoMobile-unsigned.ipa
+          make_latest: true
