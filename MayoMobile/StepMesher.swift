@@ -146,7 +146,6 @@ final class StepMesher: NSObject, ObservableObject {
         let edgesLength: Int?
         let edgeVertices: Int?
         let normalsLength: Int?
-        let tolerance: Double?
         let angular: Double?
         let parts: [PartMetadata]?
         let error: String?
