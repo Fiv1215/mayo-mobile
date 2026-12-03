@@ -12,6 +12,8 @@ final class ViewerEngine: ObservableObject {
     let cameraNode = SCNNode()
 
     @Published private(set) var nodeNames: [String] = []
+    /// 转换结果摘要，直接显示在视口里，参数是不是真生效一眼能看出来
+    @Published private(set) var stats: String = ""
     @Published private(set) var loadError: String?
 
     // 相机用「轨道参数」维护，手势与预置视图都改这几个量，避免直接摆机位产生的别扭感
@@ -104,6 +106,7 @@ final class ViewerEngine: ObservableObject {
             contentRoot.childNodes.forEach(prepare(_:))
             if showEdges { rebuildEdges() }
             nodeNames = contentRoot.childNodes.map { $0.name ?? "实体" }
+        stats = ""
             frameAll()
         } catch {
             loadError = error.localizedDescription
@@ -129,6 +132,9 @@ final class ViewerEngine: ObservableObject {
         }
         if showEdges { rebuildEdges() }
         nodeNames = parts.map { $0.name }
+        let tris = NumberFormatter.localizedString(from: NSNumber(value: mesh.triangles), number: .decimal)
+        let edges = NumberFormatter.localizedString(from: NSNumber(value: mesh.edgePositions.count / 6), number: .decimal)
+        stats = "\(tris) 三角面 · \(edges) 段边线 · 弦高 \(String(format: "%.4f", mesh.tolerance))mm · 角度 \(String(format: "%.1f", mesh.angular * 180 / .pi))°"
 
         // 旋转轴和取景都直接用零件自身的包围盒中心，不用等 SceneKit 算 boundingBox
         if let (newPivot, radius) = Self.boundsOf(positions: mesh.positions) {

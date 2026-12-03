@@ -17,6 +17,9 @@ struct ConvertedMesh {
     var normals: [Float] = []
     /// 装配体拆出来的每个实体，各自对应一段顶点/索引
     var parts: [MeshPart] = []
+    /// 实际生效的弦高（mm）与角度公差（rad），用来在视口里核对
+    var tolerance: Double = 0
+    var angular: Double = 0
 }
 
 struct MeshPart {
@@ -143,6 +146,8 @@ final class StepMesher: NSObject, ObservableObject {
         let edgesLength: Int?
         let edgeVertices: Int?
         let normalsLength: Int?
+        let tolerance: Double?
+        let angular: Double?
         let parts: [PartMetadata]?
         let error: String?
         let stage: String?
@@ -226,7 +231,9 @@ final class StepMesher: NSObject, ObservableObject {
             parts: (meta.parts ?? []).map {
                 MeshPart(name: $0.name, vertexOffset: $0.vStart, vertexCount: $0.vCount,
                          indexOffset: $0.iStart, indexCount: $0.iCount)
-            }
+            },
+            tolerance: meta.tolerance ?? 0,
+            angular: meta.angular ?? 0
         )
         MeshCache.save(mesh, for: url)
         status = ""
@@ -361,7 +368,13 @@ extension StepMesher: WKNavigationDelegate {
 // MARK: - 三角网格缓存：转一次，之后秒开
 
 enum MeshCache {
-    private static let magic = Array("MAYOMSG7".utf8)
+    /// 精度参数一变就换 magic，旧缓存整体作废，不会出现「改了参数还是旧网格」
+    private static let magic = Array("MAYOMSG8".utf8)
+
+    private struct Info: Codable {
+        var tolerance: Double
+        var angular: Double
+    }
 
     static func cacheURL(for model: URL) -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -369,20 +382,21 @@ enum MeshCache {
     }
 
     static func load(for model: URL) -> ConvertedMesh? {
-        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 36 else { return nil }
+        guard let data = try? Data(contentsOf: cacheURL(for: model)), data.count > 40 else { return nil }
         guard Array(data.prefix(8)) == magic else { return nil }
 
-        var fields = [UInt32](repeating: 0, count: 7)
-        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<36) }
+        var fields = [UInt32](repeating: 0, count: 8)
+        _ = fields.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<40) }
         let faces = Int(fields[0]), triangles = Int(fields[1])
         let vertexCount = Int(fields[2]), indexCount = Int(fields[3])
         let edgeVertexCount = Int(fields[4]), normalVertexCount = Int(fields[5])
-        let partsLength = Int(fields[6])
+        let partsLength = Int(fields[6]), infoLength = Int(fields[7])
         guard vertexCount > 0, indexCount > 0 else { return nil }
 
-        let partsStart = 36
+        let partsStart = 40
         let partsEnd = partsStart + partsLength
-        let positionEnd = partsEnd + vertexCount * 12
+        let infoEnd = partsEnd + infoLength
+        let positionEnd = infoEnd + vertexCount * 12
         let indexEnd = positionEnd + indexCount * 4
         let normalEnd = indexEnd + normalVertexCount * 12
         let expected = normalEnd + edgeVertexCount * 12
@@ -398,9 +412,11 @@ enum MeshCache {
             }
         }
 
+        let info = (try? JSONDecoder().decode(Info.self, from: data.subdata(in: partsEnd..<infoEnd)))
+
         var positions = [Float](repeating: 0, count: vertexCount * 3)
         var indices = [UInt32](repeating: 0, count: indexCount)
-        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: partsEnd..<positionEnd) }
+        _ = positions.withUnsafeMutableBytes { data.copyBytes(to: $0, from: infoEnd..<positionEnd) }
         _ = indices.withUnsafeMutableBytes { data.copyBytes(to: $0, from: positionEnd..<indexEnd) }
 
         var normals = [Float]()
@@ -417,7 +433,8 @@ enum MeshCache {
 
         return ConvertedMesh(positions: positions, indices: indices, faces: faces,
                              triangles: triangles, milliseconds: 0,
-                             edgePositions: edges, normals: normals, parts: parts)
+                             edgePositions: edges, normals: normals,
+                             parts: parts, tolerance: info?.tolerance ?? 0, angular: info?.angular ?? 0)
     }
 
     static func save(_ mesh: ConvertedMesh, for model: URL) {
@@ -426,13 +443,15 @@ enum MeshCache {
                          iStart: $0.indexOffset, iCount: $0.indexCount, eStart: 0, eCount: 0)
         }
         let partsJSON = (try? JSONEncoder().encode(partMeta)) ?? Data()
+        let infoJSON = (try? JSONEncoder().encode(Info(tolerance: mesh.tolerance, angular: mesh.angular))) ?? Data()
 
         var data = Data(magic)
         let fields = [UInt32(mesh.faces), UInt32(mesh.triangles), UInt32(mesh.positions.count / 3),
                       UInt32(mesh.indices.count), UInt32(mesh.edgePositions.count / 3),
-                      UInt32(mesh.normals.count / 3), UInt32(partsJSON.count)]
+                      UInt32(mesh.normals.count / 3), UInt32(partsJSON.count), UInt32(infoJSON.count)]
         data.append(fields.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(partsJSON)
+        data.append(infoJSON)
         data.append(mesh.positions.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.indices.withUnsafeBufferPointer { Data(buffer: $0) })
         data.append(mesh.normals.withUnsafeBufferPointer { Data(buffer: $0) })

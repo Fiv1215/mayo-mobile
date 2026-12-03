@@ -39,8 +39,18 @@ struct ViewerScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 4)
 
-            VStack {
+            VStack(spacing: 6) {
                 Spacer()
+                if !engine.stats.isEmpty {
+                    Text(engine.stats)
+                        .font(Theme.body(10))
+                        .foregroundStyle(Theme.tertiary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule(style: .continuous).fill(.ultraThinMaterial)
+                        )
+                }
                 bottomBar
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)

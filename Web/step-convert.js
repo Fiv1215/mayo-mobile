@@ -75,6 +75,101 @@
     return n;
   }
 
+  /// 把一条 B-rep 边（真曲线）离散成折线：先粗采样，再按「中点偏离弦」递归细分。
+  /// 这样画出来的线跟着解析曲线走，不是三角网格的顶点连线，圆孔的轮廓就是圆的。
+  function edgePolyline(oc, adaptor, deflection, maxPoints) {
+    var t0 = adaptor.FirstParameter();
+    var t1 = adaptor.LastParameter();
+    if (!(t1 > t0)) return null;
+
+    var pts = [];
+    var budget = maxPoints || 900;
+    var guard = 0;
+
+    function deviation(a, b) {
+      var pa = adaptor.Value(a);
+      var pb = adaptor.Value(b);
+      var pm = adaptor.Value((a + b) * 0.5);
+      var dx = pb.X() - pa.X(), dy = pb.Y() - pa.Y(), dz = pb.Z() - pa.Z();
+      var len2 = dx * dx + dy * dy + dz * dz;
+      var mx = pm.X() - pa.X(), my = pm.Y() - pa.Y(), mz = pm.Z() - pa.Z();
+      if (len2 < 1e-20) return Math.sqrt(mx * mx + my * my + mz * mz) + Math.abs(pa.X() - pb.X());
+      var cx = my * dz - mz * dy, cy = mz * dx - mx * dz, cz = mx * dy - my * dx;
+      return Math.sqrt(cx * cx + cy * cy + cz * cz) / Math.sqrt(len2);
+    }
+
+    function emit(t) {
+      var p = adaptor.Value(t);
+      pts.push(p.X(), p.Y(), p.Z());
+    }
+
+    function refine(a, b, depth) {
+      guard++;
+      if (guard > 60000 || pts.length / 3 > budget - 2) return;
+      if (depth >= 9) return;
+      if (deviation(a, b) <= deflection) return;
+      var m = (a + b) * 0.5;
+      var pa = adaptor.Value(a), pm = adaptor.Value(m), pb = adaptor.Value(b);
+      var same = Math.abs(pm.X() - pa.X()) + Math.abs(pm.Y() - pa.Y()) + Math.abs(pm.Z() - pa.Z())
+               + Math.abs(pb.X() - pm.X()) + Math.abs(pb.Y() - pm.Y()) + Math.abs(pb.Z() - pm.Z());
+      if (same < 1e-12) return;   // 参数退化，别再细分
+      refine(a, m, depth + 1);
+      refine(m, b, depth + 1);
+    }
+
+    // 粗网：24 段，之后再按偏差加密
+    var coarse = 24;
+    var params = [];
+    for (var i = 0; i <= coarse; i++) params.push(t0 + (t1 - t0) * i / coarse);
+
+    emit(params[0]);
+    for (var k = 0; k < params.length - 1; k++) {
+      refine(params[k], params[k + 1], 0);
+      emit(params[k + 1]);
+    }
+    return pts;
+  }
+
+  function extractEdges(oc, shape, deflection, maxPoints) {
+    var out = [];
+    var seen = Object.create(null);
+    var count = 0;
+    var explorer = new oc.TopExp_Explorer_2(
+      shape,
+      oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE
+    );
+    for (; explorer.More(); explorer.Next()) {
+      var raw = explorer.Current();
+      var edge = raw;
+      try { edge = oc.TopoDS.Edge_1(raw); } catch (e) { edge = raw; }
+
+      var adaptor = null;
+      try { adaptor = new oc.BRepAdaptor_Curve_2(edge); } catch (e) { continue; }
+
+      var t0 = 0, t1 = 0;
+      try { t0 = adaptor.FirstParameter(); t1 = adaptor.LastParameter(); } catch (e) { continue; }
+      if (!(t1 > t0)) continue;
+
+      // 去重：同一条边会被相邻面重复找到
+      var pa = adaptor.Value(t0), pb = adaptor.Value(t1);
+      var key = [pa.X(), pa.Y(), pa.Z(), pb.X(), pb.Y(), pb.Z()].map(function (v) {
+        return (Math.round(v * 1e4) / 1e4);
+      }).join(",");
+      if (seen[key]) continue;
+      seen[key] = 1;
+
+      var poly = edgePolyline(oc, adaptor, deflection, maxPoints);
+      if (!poly || poly.length < 6) continue;
+      count++;
+      // 拆成独立的线段对：SceneKit 的 .line 元组按顺序两两成段，直接拼接折线会连线到别的边上
+      for (var i = 0; i + 5 < poly.length; i += 3) {
+        out.push(poly[i], poly[i + 1], poly[i + 2], poly[i + 3], poly[i + 4], poly[i + 5]);
+      }
+    }
+    return { positions: out, count: count };
+  }
+
   function collectSolids(oc, shape) {
     var list = [];
     try {
@@ -96,21 +191,29 @@
   }
 
   /// 把若干个实体分别三角化后拼成一份大缓冲，同时记住每个实体在哪一段
-  function buildAll(oc, solids, tolerance, wantEdges) {
+  function buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection) {
     var positions = [], indices = [], normals = [], edges = [], parts = [];
-    var faces = 0;
+    var faces = 0, edgeCount = 0;
     for (var s = 0; s < solids.length; s++) {
-      var r = extract(oc, solids[s], tolerance, wantEdges);
+      var r = extract(oc, solids[s], tolerance, angular);
       if (!r.indices.length) continue;
       faces += r.faces;
+
       var vBase = positions.length / 3;
       var vStart = positions.length;
       var iStart = indices.length;
-      var eStart = edges.length;
       for (var a = 0; a < r.positions.length; a++) positions.push(r.positions[a]);
       for (var b = 0; b < r.normals.length; b++) normals.push(r.normals[b]);
       for (var c = 0; c < r.indices.length; c++) indices.push(r.indices[c] + vBase);
-      for (var d = 0; d < r.edges.length; d++) edges.push(r.edges[d]);
+
+      // 边线走解析曲线，不跟着三角网格
+      var eStart = edges.length;
+      if (wantEdges) {
+        var line = extractEdges(oc, solids[s], edgeDeflection);
+        edgeCount += line.count;
+        for (var d = 0; d < line.positions.length; d++) edges.push(line.positions[d]);
+      }
+
       parts.push({
         name: "实体 " + (parts.length + 1),
         vStart: vStart / 3,
@@ -118,14 +221,16 @@
         iStart: iStart,
         iCount: r.indices.length,
         eStart: eStart,
-        eCount: r.edges.length
+        eCount: edges.length - eStart
       });
     }
-    return { positions: positions, indices: indices, normals: normals, edges: edges, parts: parts, faces: faces };
+    return { positions: positions, indices: indices, normals: normals,
+             edges: edges, parts: parts, faces: faces, edgeCount: edgeCount };
   }
 
-  function extract(oc, shape, tolerance, wantEdges) {
-    new oc.BRepMesh_IncrementalMesh_2(shape, tolerance, false, 0.5, true);
+  function extract(oc, shape, tolerance, angular) {
+    // 关键：第 4 个参数是角度公差（原来锁死在 0.5 rad≈28.6°，曲面永远分不出细段）
+    new oc.BRepMesh_IncrementalMesh_2(shape, tolerance, false, angular, true);
 
     var explorer = new oc.TopExp_Explorer_2(
       shape,
@@ -137,7 +242,6 @@
     var positions = [];
     var indices = [];
     var normals = [];
-    var edgePositions = [];
     var base = 0;
     var faces = 0;
 
@@ -200,37 +304,10 @@
         else { normals.push(nx[k] / len, ny[k] / len, nz[k] / len); }
       }
 
-      // 一张面内部只被一个三角面用到的边，就是这张面的边界 —— 也就是 CAD 里的棱
-      if (wantEdges) {
-        var usage = new Map();
-        var triStart = indices.length - nbTris * 3;
-        for (var e = 0; e < nbTris; e++) {
-          var a = indices[triStart + e * 3] - base;
-          var b = indices[triStart + e * 3 + 1] - base;
-          var c = indices[triStart + e * 3 + 2] - base;
-          var pairs = [[a, b], [b, c], [c, a]];
-          for (var q = 0; q < 3; q++) {
-            var p1 = pairs[q][0], p2 = pairs[q][1];
-            var key = p1 < p2 ? p1 * nbNodes + p2 : p2 * nbNodes + p1;
-            usage.set(key, (usage.get(key) || 0) + 1);
-          }
-        }
-        usage.forEach(function (count, key) {
-          if (count !== 1) return;
-          var left = Math.floor(key / nbNodes);
-          var right = key % nbNodes;
-          var o1 = (base + left) * 3, o2 = (base + right) * 3;
-          edgePositions.push(
-            positions[o1], positions[o1 + 1], positions[o1 + 2],
-            positions[o2], positions[o2 + 1], positions[o2 + 2]
-          );
-        });
-      }
-
       base += nbNodes;
     }
 
-    return { positions: positions, indices: indices, normals: normals, faces: faces, edges: edgePositions };
+    return { positions: positions, indices: indices, normals: normals, faces: faces };
   }
 
   window.mayoBegin = async function (inputBase64, userTolerance) {
@@ -266,28 +343,33 @@
         diagonal = Math.sqrt(dx * dx + dy * dy + dz * dz);
       }
 
-      // 弦高误差 0.0011mm（再细 3 倍），只有三角面数撑不住手机内存时才逐级放宽
+      // 两个精度参数一起控制：弦高 0.001mm + 角度 0.035rad（约 2°）。
+      // 角度公差之前锁死在 0.5rad（28.6°），曲面被它提前截断，光调弦高根本不出效果。
       var faceCount = countFaces(oc, shape);
-      var tolerance = 0.0011;
+      var tolerance = 0.001;
+      var angular = 0.035;
       if (typeof userTolerance === "number" && userTolerance > 0) tolerance = userTolerance;
-      if (diagonal > 0 && diagonal * 1e-6 > tolerance) tolerance = diagonal * 1e-6; // 极端小模型兜底
+      if (diagonal > 0 && diagonal * 1e-6 > tolerance) tolerance = diagonal * 1e-6;
 
-      var faceCountTotal = faceCount;
-      var wantEdges = faceCountTotal <= 4000;
+      var wantEdges = faceCount <= 6000;
+      // 边线按解析曲线离散，偏差取件尺寸的 0.2‰，最小 0.005mm
+      var edgeDeflection = diagonal > 0 ? Math.max(diagonal * 0.0002, 0.005) : 0.02;
 
-      // 装配体：一个文件里通常有多个 SOLID，逐个拆开，别糊成一个
+      // 装配体：一个文件里通常有多个 SOLID，逐个拆开
       var solids = collectSolids(oc, shape);
       if (!solids.length) solids = [shape];
 
-      var result = buildAll(oc, solids, tolerance, wantEdges);
+      var result = buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
       var triangles = result.indices.length / 3;
       var retried = false;
 
-      var budget = 2400000;
+      // 只降面数：先放角度，再放弦高
+      var budget = 700000;
       var guard = 0;
-      while (triangles > budget && guard < 5) {
-        tolerance *= 1.7;
-        result = buildAll(oc, solids, tolerance, wantEdges);
+      while (triangles > budget && guard < 4) {
+        if (angular < 0.12) angular *= 1.8;
+        else tolerance *= 1.6;
+        result = buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
         triangles = result.indices.length / 3;
         retried = true;
         guard++;
@@ -319,6 +401,9 @@
         triangles: triangles,
         faces: result.faces,
         tolerance: tolerance,
+        angular: angular,
+        edgeDeflection: edgeDeflection,
+        edgeCount: result.edgeCount || 0,
         retried: retried,
         diagonal: diagonal,
         milliseconds: Math.round(elapsed),
