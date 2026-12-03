@@ -42,14 +42,14 @@ final class ViewerEngine: ObservableObject {
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.color = UIColor(white: 0.46, alpha: 1)
+        ambient.light?.color = UIColor(white: 0.58, alpha: 1)   // 抬高底光，背面不至于压成黑的
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
         key.light?.color = UIColor(white: 1.0, alpha: 1)
-        key.light?.intensity = 560
+        key.light?.intensity = 430
         key.eulerAngles = SCNVector3(-Float.pi / 3.2, Float.pi / 4, 0)
         scene.rootNode.addChildNode(key)
 
@@ -57,9 +57,19 @@ final class ViewerEngine: ObservableObject {
         fill.light = SCNLight()
         fill.light?.type = .directional
         fill.light?.color = UIColor(white: 0.9, alpha: 1)
-        fill.light?.intensity = 190
+        fill.light?.color = UIColor(white: 0.95, alpha: 1)
+        fill.light?.intensity = 300
         fill.eulerAngles = SCNVector3(-Float.pi / 5, -Float.pi * 0.75, 0)
         scene.rootNode.addChildNode(fill)
+
+        // 第四盏：从背后打，翻过来看背面时也有形体，不会糊成一团黑
+        let rim = SCNNode()
+        rim.light = SCNLight()
+        rim.light?.type = .directional
+        rim.light?.color = UIColor(white: 0.9, alpha: 1)
+        rim.light?.intensity = 240
+        rim.eulerAngles = SCNVector3(Float.pi / 4.2, Float.pi, 0)
+        scene.rootNode.addChildNode(rim)
 
         scene.background.contents = UIColor(white: 0.93, alpha: 1)
         setView(yaw: 0.62, pitch: 0.42)
