@@ -10,6 +10,7 @@ struct ViewerScreen: View {
     @StateObject private var engine = ViewerEngine()
     @StateObject private var mesher = StepMesher()
     @State private var showTree = false
+    @State private var showColors = false
     @State private var showWireframe = false
     @State private var isLoaded = false
     @State private var hidden: Set<Int> = []
@@ -107,6 +108,21 @@ struct ViewerScreen: View {
         } message: {
             Text(errorText ?? "")
         }
+        .sheet(isPresented: $showColors) {
+            PartColorSheet(
+                index: engine.selectedIndex,
+                name: engine.selectedIndex.flatMap { $0 < engine.nodeNames.count ? engine.nodeNames[$0] : nil },
+                current: engine.selectedIndex.flatMap { engine.color(at: $0) },
+                onPick: { hex in
+                    guard let index = engine.selectedIndex else { return }
+                    engine.setColor(hex, at: index)
+                },
+                onClose: { showColors = false }
+            )
+            .presentationDetents([.height(268)])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(22)
+        }
         .sheet(isPresented: $showTree) {
             ModelTreeSheet(
                 names: engine.nodeNames.isEmpty ? [item.name] : engine.nodeNames,
@@ -163,6 +179,11 @@ struct ViewerScreen: View {
             }
 
             Spacer(minLength: 0)
+
+            CircleIconButton(systemName: "paintpalette") {
+                showColors = true
+            }
+            .opacity(engine.selectedIndex == nil ? 0.5 : 1)
         }
     }
 
@@ -308,5 +329,97 @@ private struct ModelTreeSheet: View {
         .glass(radius: 22)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+}
+
+// MARK: - 实体配色
+
+private struct PartColorSheet: View {
+    let index: Int?
+    let name: String?
+    let current: UInt32?
+    let onPick: (UInt32?) -> Void
+    let onClose: () -> Void
+
+    /// 默认浅灰 + 一组在浅色背景上都压得住的高饱和色
+    private static let palette: [(String, UInt32)] = [
+        ("默认", 0xF6F6F8),
+        ("橙", 0xFF951F),
+        ("蓝", 0x0A84FF),
+        ("青", 0x30B0C7),
+        ("绿", 0x34C759),
+        ("黄", 0xFFD60A),
+        ("红", 0xFF453A),
+        ("紫", 0xAF52DE),
+        ("粉", 0xFF6482),
+        ("石墨", 0x8E8E93)
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(name.map { "给「\($0)」上色" } ?? "实体配色")
+                    .font(Theme.title(16))
+                    .foregroundStyle(Theme.label)
+                Spacer()
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.tertiary)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Theme.grouped))
+                }
+                .buttonStyle(.plain)
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 5), spacing: 16) {
+                ForEach(Array(Self.palette.enumerated()), id: \.offset) { _, item in
+                    swatch(item.0, item.1)
+                }
+            }
+
+            Text(index == nil ? "先在模型上点选一个实体" : "颜色会一直保留，切换线框和选中都不影响")
+                .font(Theme.body(11))
+                .foregroundStyle(Theme.tertiary)
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .glass(radius: 22)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func swatch(_ label: String, _ hex: UInt32) -> some View {
+        let picked = (hex == 0xF6F6F8) ? (current == nil) : (current == hex)
+        return Button {
+            onPick(hex == 0xF6F6F8 ? nil : hex)
+            Haptics.tap()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(Color(hex: hex))
+                    .frame(width: 44, height: 44)
+                    .overlay(
+                        Circle().stroke(Color.black.opacity(hex == 0xF6F6F8 ? 0.10 : 0.06), lineWidth: 1)
+                    )
+                    .overlay(
+                        Circle()
+                            .stroke(Theme.label.opacity(picked ? 0.85 : 0), lineWidth: 2)
+                            .padding(-3)
+                    )
+                if picked {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(hex == 0xF6F6F8 || hex == 0xFFD60A ? Theme.label : .white)
+                }
+            }
+            .frame(height: 50)
+            .accessibilityLabel(label)
+        }
+        .buttonStyle(.plain)
+        .disabled(index == nil)
     }
 }

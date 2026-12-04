@@ -42,6 +42,14 @@ final class ViewerEngine: ObservableObject {
 
     private var edgeNodes: [SCNNode] = []
     private var creaseEdges: SCNGeometry?
+    /// 每个实体自己的棱线节点，和 contentRoot.childNodes 一一对应；
+    /// 拆开之后「隐藏实体」才能把它的线一起藏掉。
+    private var partEdgeNodes: [SCNNode?] = []
+    private var partEdgePositions: [Float] = []
+    private var parts: [MeshPart] = []
+    private var hiddenParts: Set<Int> = []
+    /// 用户手动给实体上的颜色（存 hex，方便和色板比对），没上过色的用默认浅灰
+    private var partColors: [Int: UInt32] = [:]
 
     init() {
         scene.rootNode.addChildNode(contentRoot)
@@ -132,12 +140,18 @@ final class ViewerEngine: ObservableObject {
         loadError = nil
         edgesEnabled = showEdges
         resetContent()
-        creaseEdges = mesh.edgePositions.isEmpty ? MeshFactory.edges(from: mesh) : MeshFactory.lines(from: mesh.edgePositions)
+        partEdgePositions = mesh.edgePositions
 
         let parts = mesh.parts.isEmpty
             ? [MeshPart(name: "实体", vertexOffset: 0, vertexCount: mesh.positions.count / 3,
                         indexOffset: 0, indexCount: mesh.indices.count)]
             : mesh.parts
+        self.parts = parts
+        // 能按实体拆线就不建整条大几何，省一份和边线等大的显存
+        let canSplit = parts.count > 1 && parts.contains { $0.edgeCount > 0 }
+        creaseEdges = canSplit
+            ? nil
+            : (mesh.edgePositions.isEmpty ? MeshFactory.edges(from: mesh) : MeshFactory.lines(from: mesh.edgePositions))
 
         for part in parts {
             let node = SCNNode(geometry: MeshFactory.geometry(from: mesh, part: part))
@@ -189,25 +203,44 @@ final class ViewerEngine: ObservableObject {
     func select(_ index: Int?) {
         guard index != selectedIndex else { return }
         selectedIndex = index
-        for (i, node) in contentRoot.childNodes.enumerated() {
-            paint(node, selected: i == index)
+        repaintAll()
+        requestRedraw()
+        hostView?.setNeedsDisplay()
+    }
+
+    /// 给某个实体上色；传 nil 恢复默认浅灰
+    func setColor(_ hex: UInt32?, at index: Int) {
+        guard contentRoot.childNodes.indices.contains(index) else { return }
+        if let hex {
+            partColors[index] = hex
+        } else {
+            partColors.removeValue(forKey: index)
         }
+        repaintAll()
         requestRedraw()
     }
 
-    private func paint(_ node: SCNNode, selected: Bool) {
+    func color(at index: Int) -> UInt32? {
+        partColors[index]
+    }
+
+    private func repaintAll() {
+        for (i, node) in contentRoot.childNodes.enumerated() {
+            paint(node, index: i, selected: i == selectedIndex)
+            node.isHidden = hiddenParts.contains(i)
+            node.opacity = wireframeOn ? (i == selectedIndex ? 0.34 : 0) : 1
+        }
+        applyEdgeVisibility()
+    }
+
+    private func paint(_ node: SCNNode, index: Int, selected: Bool) {
+        let base = partColors[index].map { UIColor(hex: $0) } ?? Self.bodyColor
         node.enumerateHierarchy { n, _ in
             guard let geometry = n.geometry else { return }
             for material in geometry.materials {
-                material.diffuse.contents = selected ? Self.selectionColor : Self.bodyColor
+                material.diffuse.contents = selected ? Self.selectionColor : base
                 material.emission.contents = selected ? Self.selectionGlow : UIColor(white: 0, alpha: 1)
             }
-        }
-        // 线框模式下实体本身是透明的，选中的那个留一层淡橙，刚好能“亮起来”
-        if wireframeOn {
-            node.opacity = selected ? 0.34 : 0
-        } else {
-            node.opacity = 1
         }
     }
 
@@ -231,7 +264,14 @@ final class ViewerEngine: ObservableObject {
         contentRoot.childNodes.forEach { $0.removeFromParentNode() }
         clearEdges()
         creaseEdges = nil
+        partEdgePositions = []
+        parts = []
+        hiddenParts = []
+        partColors = [:]
+        selectedIndex = nil
     }
+
+    private var hasLines: Bool { !partEdgePositions.isEmpty || creaseEdges != nil }
 
     private static func makeSceneRoot(url: URL) throws -> SCNNode {
         let ext = url.pathExtension.lowercased()
@@ -273,15 +313,41 @@ final class ViewerEngine: ObservableObject {
         clearEdges()
         guard contentRoot.childNodes.contains(where: { $0.geometry != nil }) else { return }
 
+        let lineMaterial = SCNMaterial()
+        lineMaterial.lightingModel = .constant
+        lineMaterial.diffuse.contents = UIColor(white: 0.17, alpha: 1)
+        lineMaterial.writesToDepthBuffer = false      // 线不参与深度写入，避免互相叠粗
+        lineMaterial.readsFromDepthBuffer = true      // 但被实体挡住的部分要隐藏
+        lineMaterial.isDoubleSided = true
+        lineMaterial.blendMode = .replace
+
+        // 首选：每个实体一条独立的线，隐藏实体时线跟着一起消失
+        if parts.count == contentRoot.childNodes.count, parts.contains(where: { $0.edgeCount > 1 }) {
+            partEdgeNodes = Array(repeating: nil, count: parts.count)
+            var built = 0
+            for (index, part) in parts.enumerated() {
+                let start = part.edgeOffset * 3
+                let stop = min(start + part.edgeCount * 3, partEdgePositions.count)
+                guard stop > start else { continue }
+                let slice = Array(partEdgePositions[start..<stop])
+                guard let node = Self.lineNode(positions: slice, material: lineMaterial) else { continue }
+                node.name = "棱线 \(part.name)"
+                node.renderingOrder = 50
+                node.castsShadow = false
+                edgeRoot.addChildNode(node)
+                partEdgeNodes[index] = node
+                built += 1
+            }
+            if built > 0 {
+                applyEdgeVisibility()
+                requestRedraw()
+                return
+            }
+            partEdgeNodes.removeAll()
+        }
+
         if let geometry = creaseEdges {
-            let material = SCNMaterial()
-            material.lightingModel = .constant
-            material.diffuse.contents = UIColor(white: 0.17, alpha: 1)
-            material.writesToDepthBuffer = false      // 线不参与深度写入，避免互相叠粗
-            material.readsFromDepthBuffer = true      // 但被实体挡住的部分要隐藏
-            material.isDoubleSided = true
-            material.blendMode = .replace
-            geometry.materials = [material]
+            geometry.materials = [lineMaterial]
 
             let node = SCNNode(geometry: geometry)
             node.name = "棱线"
@@ -289,6 +355,7 @@ final class ViewerEngine: ObservableObject {
             node.castsShadow = false
             edgeRoot.addChildNode(node)
             edgeNodes.append(node)
+            applyEdgeVisibility()
             return
         }
 
@@ -314,15 +381,44 @@ final class ViewerEngine: ObservableObject {
         requestRedraw()
     }
 
+    /// 把一段成对的点坐标做成线段几何
+    private static func lineNode(positions: [Float], material: SCNMaterial) -> SCNNode? {
+        let count = positions.count / 3
+        guard count >= 2 else { return nil }
+        let data = positions.withUnsafeBufferPointer { Data(buffer: $0) }
+        let source = SCNGeometrySource(
+            data: data,
+            semantic: .vertex,
+            vectorCount: count,
+            usesFloatComponents: true,
+            componentsPerVector: 3,
+            bytesPerComponent: MemoryLayout<Float>.size,
+            dataOffset: 0,
+            dataStride: MemoryLayout<Float>.size * 3
+        )
+        var indices = [UInt32](repeating: 0, count: count)
+        for i in 0..<count { indices[i] = UInt32(i) }
+        let indexData = indices.withUnsafeBufferPointer { Data(buffer: $0) }
+        let element = SCNGeometryElement(
+            data: indexData,
+            primitiveType: .line,
+            primitiveCount: count / 2,
+            bytesPerIndex: MemoryLayout<UInt32>.size
+        )
+        let geometry = SCNGeometry(sources: [source], elements: [element])
+        geometry.materials = [material]
+        return SCNNode(geometry: geometry)
+    }
+
     func setWireframe(_ on: Bool) {
         wireframeOn = on
-        if creaseEdges != nil {
+        if hasLines {
             // 有 B-rep 轮廓线：实体透明化，只显示零件边界，就是 NX 那种线框显示
+            if on, edgeNodes.isEmpty, partEdgeNodes.isEmpty { rebuildEdges() }
             for (i, node) in contentRoot.childNodes.enumerated() {
                 node.opacity = on ? (i == selectedIndex ? 0.34 : 0) : 1
             }
-            if on, edgeNodes.isEmpty { rebuildEdges() }
-            edgeNodes.forEach { $0.isHidden = on ? false : !edgesEnabled }
+            applyEdgeVisibility()
         } else {
             // 没有轮廓线（STL 之类）：退回三角线框
             contentRoot.enumerateHierarchy { node, _ in
@@ -344,13 +440,28 @@ final class ViewerEngine: ObservableObject {
 
     func setHidden(_ hidden: Bool, at index: Int) {
         guard index >= 0, index < contentRoot.childNodes.count else { return }
+        if hidden { hiddenParts.insert(index) } else { hiddenParts.remove(index) }
         contentRoot.childNodes[index].isHidden = hidden
         if hidden, selectedIndex == index { select(nil) }
+        applyEdgeVisibility()
+        requestRedraw()
+    }
+
+    /// 棱线的显隐统一在这里判断：线跟着实体走，实体藏起来线也必须一起藏
+    private func applyEdgeVisibility() {
+        if !partEdgeNodes.isEmpty {
+            for (i, node) in partEdgeNodes.enumerated() {
+                node?.isHidden = hiddenParts.contains(i) || (wireframeOn ? false : !edgesEnabled)
+            }
+        }
+        if !partEdgeNodes.isEmpty { return }
+        edgeNodes.forEach { $0.isHidden = wireframeOn ? false : !edgesEnabled }
     }
 
     func clearEdges() {
         edgeNodes.forEach { $0.removeFromParentNode() }
         edgeNodes.removeAll()
+        partEdgeNodes.removeAll()
     }
 
     // MARK: - 相机
@@ -559,11 +670,11 @@ final class OrbitSCNView: SCNView {
         doubleTap.delegate = self
         addGestureRecognizer(doubleTap)
 
-        // 单击 = 选实体：先把双击认定抢过去，否则双击复位会顺带选中一下
+        // 单击 = 选实体。这里故意不去等双击判定：require(toFail:) 会让高亮晚
+        // 三百多毫秒才出来，手感就是“点了没反应”。双击照样能复位视角。
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         singleTap.numberOfTapsRequired = 1
         singleTap.delegate = self
-        singleTap.require(toFail: doubleTap)
         addGestureRecognizer(singleTap)
     }
 

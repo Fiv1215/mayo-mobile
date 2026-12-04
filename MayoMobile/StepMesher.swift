@@ -31,6 +31,9 @@ struct MeshPart {
     var vertexCount: Int
     var indexOffset: Int
     var indexCount: Int
+    /// 这个实体的棱线在整份边线缓冲里的起点（点数）与长度（点数，两点一段）
+    var edgeOffset: Int = 0
+    var edgeCount: Int = 0
 }
 
 struct PartMetadata: Codable {
@@ -382,7 +385,8 @@ final class StepMesher: NSObject, ObservableObject {
             normals: normals,
             parts: (meta.parts ?? []).map {
                 MeshPart(name: $0.name, vertexOffset: $0.vStart, vertexCount: $0.vCount,
-                         indexOffset: $0.iStart, indexCount: $0.iCount)
+                         indexOffset: $0.iStart, indexCount: $0.iCount,
+                         edgeOffset: $0.eStart, edgeCount: $0.eCount)
             },
             tolerance: meta.tolerance ?? 0,
             angular: meta.angular ?? 0,
@@ -636,7 +640,7 @@ extension StepMesher: WKNavigationDelegate {
 
 enum MeshCache {
     /// 精度参数一变就换 magic，旧缓存整体作废，不会出现「改了参数还是旧网格」
-    private static let magic = Array("MAYOMSG8".utf8)
+    private static let magic = Array("MAYOMSG9".utf8)
 
     private struct Info: Codable {
         var tolerance: Double
@@ -675,7 +679,8 @@ enum MeshCache {
             let meta = (try? JSONDecoder().decode([PartMetadata].self, from: json)) ?? []
             parts = meta.map {
                 MeshPart(name: $0.name, vertexOffset: $0.vStart, vertexCount: $0.vCount,
-                         indexOffset: $0.iStart, indexCount: $0.iCount)
+                         indexOffset: $0.iStart, indexCount: $0.iCount,
+                         edgeOffset: $0.eStart, edgeCount: $0.eCount)
             }
         }
 
@@ -707,7 +712,8 @@ enum MeshCache {
     static func save(_ mesh: ConvertedMesh, for model: URL) {
         let partMeta = mesh.parts.map {
             PartMetadata(name: $0.name, vStart: $0.vertexOffset, vCount: $0.vertexCount,
-                         iStart: $0.indexOffset, iCount: $0.indexCount, eStart: 0, eCount: 0)
+                         iStart: $0.indexOffset, iCount: $0.indexCount,
+                         eStart: $0.edgeOffset, eCount: $0.edgeCount)
         }
         let partsJSON = (try? JSONEncoder().encode(partMeta)) ?? Data()
         let infoJSON = (try? JSONEncoder().encode(Info(tolerance: mesh.tolerance, angular: mesh.angular))) ?? Data()
