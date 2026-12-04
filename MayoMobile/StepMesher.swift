@@ -170,6 +170,7 @@ final class StepMesher: NSObject, ObservableObject {
 
     private var webView: WKWebView?
     private var statusBridge: MayoStatusBridge?
+    var webViewProcessDied = false
     private var pageReady = false
     private var pageContinuation: CheckedContinuation<Void, Error>?
 
@@ -204,7 +205,7 @@ final class StepMesher: NSObject, ObservableObject {
         let view = try await readyWebView()
 
         // 先确认脚本真的加载了，否则后面的调用会报一句看不懂的 WKWebView 错误
-        let probe = try? await call(view, body: "return String(typeof window.mayoBegin);", arguments: [:])
+        let probe = try? await call(view, body: "return String(typeof window.mayoBegin);", arguments: [:], stage: "探测脚本")
         if let kind = probe as? String, kind != "function" {
             let detail = await diagnose(view)
             throw StepMeshError.engine("转换脚本没有加载（mayoBegin=\(kind)）。" + detail)
@@ -219,7 +220,9 @@ final class StepMesher: NSObject, ObservableObject {
             do {
                 return try await run(view: view, data: data, mode: "safe", url: url)
             } catch {
-                let detail = await diagnose(view)
+                let detail = webViewProcessDied
+                    ? " 几何内核进程被系统回收（内存不足），已自动复位，请再打开一次。"
+                    : await diagnose(view)
                 throw StepMeshError.engine(error.localizedDescription + detail)
             }
         }
@@ -256,7 +259,8 @@ final class StepMesher: NSObject, ObservableObject {
                 return "JSERR " + ((e && e.message) ? e.message : String(e));
             }
             """,
-            arguments: ["tol": tolerance, "mode": mode]
+            arguments: ["tol": tolerance, "mode": mode],
+            stage: "开始解析"
         )
 
         guard let beginText = beginRaw as? String, !beginText.isEmpty else {
@@ -291,7 +295,7 @@ final class StepMesher: NSObject, ObservableObject {
         let normalChars = meta.normalsLength ?? 0
         let normalB64 = normalChars > 0 ? try await pull(view, which: "n", total: normalChars) : ""
 
-        _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:])
+        _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:], stage: "收尾")
 
         guard let positionData = Data(base64Encoded: posB64), let indexData = Data(base64Encoded: idxB64) else {
             throw StepMeshError.engine("网格数据校验失败。")
@@ -341,13 +345,13 @@ final class StepMesher: NSObject, ObservableObject {
     @MainActor
     private func clearStoredMesh() async {
         guard let view = webView else { return }
-        _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:])
+        _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:], stage: "收尾")
     }
 
     /// 必须用带 completionHandler 的重载：直接 `try await view.callAsyncJavaScript(...)`
     /// 在这里会落到返回 Void 的那个重载上，JS 的返回值永远拿不到。
     @MainActor
-    private func call(_ view: WKWebView, body: String, arguments: [String: Any]) async throws -> Any {
+    private func call(_ view: WKWebView, body: String, arguments: [String: Any], stage: String = "") async throws -> Any {
         do {
             return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
                 view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
@@ -355,7 +359,8 @@ final class StepMesher: NSObject, ObservableObject {
                 }
             }
         } catch {
-            throw StepMeshError.engine("桥接异常：\(error.localizedDescription)")
+            let whereText = stage.isEmpty ? "" : "（\(stage)）"
+            throw StepMeshError.engine("桥接异常\(whereText)：\(error.localizedDescription)")
         }
     }
 
@@ -375,7 +380,8 @@ final class StepMesher: NSObject, ObservableObject {
             let result = try await call(
                 view,
                 body: "return window.mayoPush(chunk);",
-                arguments: ["chunk": piece]
+                arguments: ["chunk": piece],
+                stage: "上传 \(offset / chunkSize + 1)/\(max(1, (total + chunkSize - 1) / chunkSize))"
             )
             guard let text = result as? String, text == "ok" else {
                 throw StepMeshError.engine("文件传输中断（\(offset)/\(total)）。")
@@ -405,7 +411,8 @@ final class StepMesher: NSObject, ObservableObject {
                         return "";
                     }
                     """,
-                    arguments: ["which": which, "start": offset, "length": length]
+                    arguments: ["which": which, "start": offset, "length": length],
+                    stage: "回传 \(which) \(offset)/\(total)"
                 )
                 guard let text = piece as? String, !text.isEmpty else {
                     throw StepMeshError.engine("网格传输中断（\(offset)/\(total)）。")
@@ -507,6 +514,17 @@ extension StepMesher: WKNavigationDelegate {
         Task { @MainActor in
             self.pageContinuation?.resume(throwing: StepMeshError.engine("内核页面加载失败：\(error.localizedDescription)"))
             self.pageContinuation = nil
+        }
+    }
+
+    /// 页面（含 63MB 的几何内核）被系统回收：大装配内存吃紧时会发生，
+    /// 这时候所有桥接调用都会失败，必须给出明确原因并让下次能重新加载
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in
+            self.pageReady = false
+            self.webView = nil
+            self.webViewProcessDied = true
+            self.status = "内核被系统回收"
         }
     }
 

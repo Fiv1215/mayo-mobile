@@ -207,6 +207,21 @@
     } catch (e) {
       list = [];
     }
+
+    // 纯曲面/线框的 STEP 没有闭合实体，退一步按壳、再退一步按面来分块，
+    // 否则这类文件会被判成「没有实体」直接失败
+    if (!list.length) {
+      var kinds = [oc.TopAbs_ShapeEnum.TopAbs_SHELL, oc.TopAbs_ShapeEnum.TopAbs_FACE];
+      for (var k = 0; k < kinds.length && !list.length; k++) {
+        try {
+          var walker = new oc.TopExp_Explorer_2(shape, kinds[k], oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+          for (; walker.More(); walker.Next()) {
+            list.push(walker.Current());
+            if (list.length > 4000) break;
+          }
+        } catch (e) {}
+      }
+    }
     return list;
   }
 
@@ -370,6 +385,9 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       stage = "write";
       report("write");
       oc.FS.writeFile("/in.step", inputBytes);
+      inputBytes = null;
+      window.mayoBuf = "";                 // 立刻释放几十 MB，峰值内存降下来才不会被系统回收
+      window.mayoBufBytes = null;
 
       stage = "read";
       report("read");
@@ -406,7 +424,7 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       if (typeof userTolerance === "number" && userTolerance > 0) tolerance = userTolerance;
       if (diagonal > 0 && diagonal * 1e-6 > tolerance) tolerance = diagonal * 1e-6;
 
-      var wantEdges = !safe && faceCount <= 6000;
+      var wantEdges = !safe && faceCount <= 4000;
       // 边线按解析曲线离散，偏差取件尺寸的 0.2‰，最小 0.005mm
       var edgeDeflection = diagonal > 0 ? Math.max(diagonal * 0.0002, 0.005) : 0.02;
 
@@ -419,7 +437,7 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       var retried = false;
 
       // 只降面数：先放角度，再放弦高
-      var budget = safe ? 420000 : 700000;
+      var budget = safe ? 300000 : 460000;
       var guard = 0;
       while (triangles > budget && guard < 4) {
         if (angular < 0.16) angular *= 1.7;
