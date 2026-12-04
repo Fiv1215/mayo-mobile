@@ -186,23 +186,19 @@ private struct ToolGlyph: View {
             Haptics.tap()          // 按下去立刻有触感，先给反馈再干活
             action()
         } label: {
-            Image(systemName: systemName)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(active ? Color.white : Theme.label.opacity(0.82))
-                .frame(width: 44, height: 38)
-                .background {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(active ? Theme.accent : Color.white.opacity(0.42))
+            ZStack {
+                if active {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Theme.accent.opacity(0.13))
                 }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
-                }
-                .shadow(color: active ? Theme.accent.opacity(0.28) : Color.black.opacity(0.05),
-                        radius: active ? 8 : 3, y: 2)
+                Image(systemName: systemName)
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundStyle(active ? Theme.accent : Theme.label.opacity(0.66))
+            }
+            .frame(width: 44, height: 38)
         }
         .buttonStyle(GlassPressStyle())
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: active)
+        .animation(.easeOut(duration: 0.18), value: active)
     }
 }
 

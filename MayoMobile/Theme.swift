@@ -72,56 +72,56 @@ extension View {
 
 // MARK: - 液态玻璃（Liquid Glass）
 
-/// 苹果 26 那套「液态玻璃」的近似实现：半透明材质 + 高光流动 + 内侧亮边 + 双层柔和投影。
-/// 系统 `.glassEffect` 只在 iOS 26 SDK 提供，这里用材质 + 渐变叠出同款质感，iOS 17 也能跑。
+/// 苹果 26 那套「液态玻璃」的近似实现：
+/// 一块真正透的材质 + 上缘一薄层提亮 + 0.6pt 镜面高光边 + 极轻的贴地投影。
+/// 关键是「少」——以前那版整块发白、还有一条斜向的高光糊痕，看起来像塑料。
 struct GlassBackground: ViewModifier {
     var radius: CGFloat = 26
     var strength: Double = 1.0
 
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+    }
+
     func body(content: Content) -> some View {
         content
             .background {
-                ZStack {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                    // 玻璃厚度：顶部亮、底部暗，模拟光在曲面上折射
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .white.opacity(0.55 * strength), location: 0),
-                                    .init(color: .white.opacity(0.10 * strength), location: 0.42),
-                                    .init(color: .white.opacity(0.00), location: 0.66),
-                                    .init(color: .white.opacity(0.22 * strength), location: 1)
-                                ],
-                                startPoint: .topLeading, endPoint: .bottomTrailing
+                shape
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        // 只在上缘铺一层很薄的提亮，模拟光落在玻璃上表面；下面保持透
+                        shape
+                            .fill(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .white.opacity(0.22 * strength), location: 0),
+                                        .init(color: .white.opacity(0.06 * strength), location: 0.42),
+                                        .init(color: .white.opacity(0.00), location: 0.72)
+                                    ],
+                                    startPoint: .top, endPoint: .bottom
+                                )
                             )
-                        )
-                    // 液体流动的斜向高光
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [.clear, .white.opacity(0.30 * strength), .clear],
-                                startPoint: .init(x: 0.05, y: 0), endPoint: .init(x: 0.85, y: 1)
-                            )
-                        )
-                        .blendMode(.plusLighter)
-                        .opacity(0.7)
-                }
+                    }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                // 镜面高光边：左上最亮、右下微亮，中间收暗 —— 玻璃的“边”才有折射感
+                shape
                     .strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(0.92), .white.opacity(0.30), .white.opacity(0.60)],
+                            stops: [
+                                .init(color: .white.opacity(0.96), location: 0.00),
+                                .init(color: .white.opacity(0.30), location: 0.28),
+                                .init(color: .white.opacity(0.08), location: 0.62),
+                                .init(color: .white.opacity(0.42), location: 1.00)
+                            ],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         ),
-                        lineWidth: 0.8
+                        lineWidth: 0.6
                     )
             }
             .compositingGroup()
-            .shadow(color: .black.opacity(0.12), radius: 22, x: 0, y: 10)
-            .shadow(color: .black.opacity(0.05), radius: 4, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.06), radius: 12, x: 0, y: 5)
+            .shadow(color: .black.opacity(0.04), radius: 2, x: 0, y: 1)
     }
 }
 
