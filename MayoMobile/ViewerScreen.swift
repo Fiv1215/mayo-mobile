@@ -248,6 +248,8 @@ private struct ModelTreeSheet: View {
             }
             .padding(.top, 10)
         }
-        .background(Color.white)
+        .glass(radius: 22)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 }
