@@ -73,12 +73,19 @@
   };
 
   function bboxOf(oc, shape) {
-    var box = new oc.Bnd_Box_1();
+    // 不用 BRepBndLib：这个 wasm 构建在它触发 C++ 异常时缺少 ___cxa_can_catch，会直接崩掉。
+    // 顶点包围盒足够用来定公差和初始取景，而且快得多。
     try {
-      oc.BRepBndLib.Add(shape, box, true);
-      var values = [box.GetXmin(), box.GetXmax(), box.GetYmin(), box.GetYmax(), box.GetZmin(), box.GetZmax()];
-      var finite = values.every(function (v) { return isFinite(v); });
-      return finite ? values : null;
+      var lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      var ex = new oc.TopExp_Explorer_2(shape, oc.TopAbs_ShapeEnum.TopAbs_VERTEX, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+      for (; ex.More(); ex.Next()) {
+        var p = oc.BRep_Tool.Pnt(oc.TopoDS.Vertex_1(ex.Current()));
+        var x = p.X(), y = p.Y(), z = p.Z();
+        if (x < lo[0]) lo[0] = x; if (y < lo[1]) lo[1] = y; if (z < lo[2]) lo[2] = z;
+        if (x > hi[0]) hi[0] = x; if (y > hi[1]) hi[1] = y; if (z > hi[2]) hi[2] = z;
+      }
+      if (!isFinite(lo[0]) || !isFinite(hi[0])) return null;
+      return [lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]];
     } catch (e) {
       return null;
     }
@@ -228,12 +235,21 @@
   /// 把若干个实体分别三角化后拼成一份大缓冲，同时记住每个实体在哪一段
   async function buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection) {
     var positions = [], indices = [], normals = [], edges = [], parts = [];
-    var faces = 0, edgeCount = 0;
+    var faces = 0, edgeCount = 0, skipped = 0, failed = "";
     for (var s = 0; s < solids.length; s++) {
       report("mesh", s, solids.length);
       // 每个实体之间把主线程交还给 WebKit：进度能刷新，页面也不会被判成卡死
       await yieldTask();
-      var r = extract(oc, solids[s], tolerance, angular);
+      var r;
+      try {
+        r = extract(oc, solids[s], tolerance, angular);
+      } catch (e) {
+        // 内核抛出来就说明这个实体这一档精度吃不下（通常是内存）。
+        // 再往下跑只会拿到越界访问的垃圾数据，所以立刻收手，保留已经算好的实体。
+        skipped++;
+        failed = (e && e.message) ? e.message : String(e);
+        break;
+      }
       if (!r.indices.length) continue;
       faces += r.faces;
 
@@ -268,7 +284,8 @@
       });
     }
     return { positions: positions, indices: indices, normals: normals,
-             edges: edges, parts: parts, faces: faces, edgeCount: edgeCount };
+             edges: edges, parts: parts, faces: faces, edgeCount: edgeCount,
+             skipped: skipped, failed: failed };
   }
 
   function extract(oc, shape, tolerance, angular) {
@@ -370,6 +387,39 @@ window.mayoLoadFile = async function (path, userTolerance, mode) {
   var bytes = new Uint8Array(await res.arrayBuffer());
   return window.mayoBeginBytes(bytes, userTolerance, mode);
 };
+window.mayoPackedParts = [];
+window.mayoPushPacked = function (chunk) {
+  try {
+    var bin = atob(String(chunk));
+    var u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    window.mayoPackedParts.push(u8);
+    return "ok";
+  } catch (e) {
+    return "ERR";
+  }
+};
+window.mayoBeginPacked = async function (userTolerance, mode) {
+  var parts = window.mayoPackedParts || [];
+  var size = 0;
+  for (var i = 0; i < parts.length; i++) size += parts[i].length;
+  var packed = new Uint8Array(size);
+  var at = 0;
+  for (var j = 0; j < parts.length; j++) { packed.set(parts[j], at); at += parts[j].length; }
+  window.mayoPackedParts = [];
+  window.mayoBuf = "";
+
+  var bytes = null;
+  var formats = ["deflate", "deflate-raw", "gzip"];
+  for (var k = 0; k < formats.length && !bytes; k++) {
+    try {
+      var stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream(formats[k]));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch (e) { bytes = null; }
+  }
+  if (!bytes) throw new Error("UNZIP 无法解压传输数据");
+  return window.mayoBeginBytes(bytes, userTolerance, mode);
+};
 window.mayoBeginBuffer = function (userTolerance, mode) {
   return window.mayoBegin(window.mayoBuf, userTolerance, mode);
 };
@@ -424,6 +474,16 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       if (typeof userTolerance === "number" && userTolerance > 0) tolerance = userTolerance;
       if (diagonal > 0 && diagonal * 1e-6 > tolerance) tolerance = diagonal * 1e-6;
 
+      // 精度按零件规模自动分档。
+      // 这个 opencascade.js 构建关掉了 C++ 异常捕获，一旦三角化时内存不够抛出异常，整个页面就废了，
+      // 所以大件必须一上来就用粗档，靠「先能打开」再谈细节。
+      if (faceCount > 1200) { angular = Math.max(angular, 0.12); tolerance = Math.max(tolerance, diagonal * 0.0001); }
+      if (faceCount > 2500) { angular = Math.max(angular, 0.2); tolerance = Math.max(tolerance, diagonal * 0.0004); }
+      if (faceCount > 3000 || diagonal > 300) {
+        angular = Math.max(angular, 0.5);
+        tolerance = Math.max(tolerance, 0.5);
+      }
+
       var wantEdges = !safe && faceCount <= 4000;
       // 边线按解析曲线离散，偏差取件尺寸的 0.2‰，最小 0.005mm
       var edgeDeflection = diagonal > 0 ? Math.max(diagonal * 0.0002, 0.005) : 0.02;
@@ -439,7 +499,7 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       // 只降面数：先放角度，再放弦高
       var budget = safe ? 300000 : 460000;
       var guard = 0;
-      while (triangles > budget && guard < 4) {
+      while ((triangles > budget || (result.skipped && guard < 2)) && guard < 4) {
         if (angular < 0.16) angular *= 1.7;
         else tolerance *= 1.6;
         result = await buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
@@ -480,6 +540,8 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
         mode: safe ? "safe" : "normal",
         edgeCount: result.edgeCount || 0,
         retried: retried,
+        skipped: result.skipped || 0,
+        skippedReason: result.failed || "",
         diagonal: diagonal,
         milliseconds: Math.round(elapsed),
         positionsLength: positionsBase64.length,

@@ -137,7 +137,8 @@ final class ViewerEngine: ObservableObject {
         nodeNames = parts.map { $0.name }
         let tris = NumberFormatter.localizedString(from: NSNumber(value: mesh.triangles), number: .decimal)
         let edges = NumberFormatter.localizedString(from: NSNumber(value: mesh.edgePositions.count / 6), number: .decimal)
-        stats = "\(tris) 三角面 · \(edges) 段边线 · 弦高 \(String(format: "%.4f", mesh.tolerance))mm · 角度 \(String(format: "%.1f", mesh.angular * 180 / .pi))°"
+        stats = "\(tris) 三角面 · \(edges) 段边线 · 弦高 \(String(format: "%.3f", mesh.tolerance))mm · 角度 \(String(format: "%.1f", mesh.angular * 180 / .pi))°"
+        if !mesh.note.isEmpty { stats += " · " + mesh.note }
 
         // 旋转轴和取景都直接用零件自身的包围盒中心，不用等 SceneKit 算 boundingBox
         if let (newPivot, radius) = Self.boundsOf(positions: mesh.positions) {

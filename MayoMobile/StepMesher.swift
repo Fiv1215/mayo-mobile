@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import Compression
 import SceneKit
 import UIKit
 
@@ -20,6 +21,8 @@ struct ConvertedMesh {
     /// 实际生效的弦高（mm）与角度公差（rad），用来在视口里核对
     var tolerance: Double = 0
     var angular: Double = 0
+    /// 有实体没解析出来时的提示（正常为空）
+    var note: String = ""
 }
 
 struct MeshPart {
@@ -171,6 +174,8 @@ final class StepMesher: NSObject, ObservableObject {
     private var webView: WKWebView?
     private var statusBridge: MayoStatusBridge?
     var webViewProcessDied = false
+    /// 当前阶段的中文标签，配合秒表显示「读取 STEP · 12s」
+    private var progressLabel = "解析中"
     private var pageReady = false
     private var pageContinuation: CheckedContinuation<Void, Error>?
 
@@ -190,6 +195,8 @@ final class StepMesher: NSObject, ObservableObject {
         let parts: [PartMetadata]?
         let error: String?
         let stage: String?
+        let skipped: Int?
+        let skippedReason: String?
     }
 
     @MainActor
@@ -203,6 +210,18 @@ final class StepMesher: NSObject, ObservableObject {
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { throw StepMeshError.unreadable }
 
         let view = try await readyWebView()
+
+        // 60MB 级的件在手机上要解析一两分钟，状态栏必须走秒，否则看着就是卡死了
+        let started = Date()
+        let ticker = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.isWorking else { return }
+                let seconds = Int(Date().timeIntervalSince(started))
+                if seconds >= 2 { self.status = "\(self.progressLabel) · \(seconds)s" }
+            }
+        }
+        defer { ticker.cancel() }
 
         // 先确认脚本真的加载了，否则后面的调用会报一句看不懂的 WKWebView 错误
         let probe = try? await call(view, body: "return String(typeof window.mayoBegin);", arguments: [:], stage: "探测脚本")
@@ -231,39 +250,70 @@ final class StepMesher: NSObject, ObservableObject {
     @MainActor
     func applyProgress(stage: String, done: Int, total: Int) {
         switch stage {
-        case "mesh":   status = total > 0 ? "解析曲面 \(done)/\(total)…" : "解析曲面…"
-        case "transfer": status = "准备数据…"
-        case "read":   status = "读取 STEP…"
-        case "write":  status = "装载内核…"
-        case "boot":   status = "启动几何内核…"
-        case "encode": status = "打包网格…"
-        default:       break
+        case "mesh":   progressLabel = total > 0 ? "解析曲面 \(done)/\(total)" : "解析曲面"
+        case "transfer": progressLabel = "准备数据"
+        case "read":   progressLabel = "读取 STEP"
+        case "write":  progressLabel = "装载内核"
+        case "boot":   progressLabel = "启动几何内核"
+        case "encode": progressLabel = "打包网格"
+        default:       return
         }
+        status = progressLabel
     }
 
     @MainActor
     private func run(view: WKWebView, data: Data, mode: String, url: URL) async throws -> ConvertedMesh {
         status = mode == "safe" ? "兼容模式解析…" : "解析几何…"
 
-        // 分块推给页面（1MB 一片，大装配也就十几片），比整串 base64 当参数稳得多
-        status = "传输文件…"
-        try await upload(view, base64: data.base64EncodedString())
+        // 大 STEP 直接 base64 过桥会吃掉几十 MB 内存（60MB 的件就是 84MB 字符串），
+        // 这里先用 deflate 压一遍，通常能小 5～8 倍，桥接和内存都轻松很多。
+        var beginText: String?
 
-        let beginRaw = try await call(
-            view,
-            body: """
-            try {
-                var r = await window.mayoBeginBuffer(tol, mode);
-                return (r === undefined || r === null) ? "NULLRESULT" : String(r);
-            } catch (e) {
-                return "JSERR " + ((e && e.message) ? e.message : String(e));
+        if let packed = Self.deflate(data), packed.count > 2048, packed.count < data.count {
+            status = "压缩传输…\(packed.count / 1_048_576)MB（原始 \(data.count / 1_048_576)MB）"
+            do {
+                try await uploadPacked(view, base64: packed.base64EncodedString())
+                let raw = try await call(
+                    view,
+                    body: """
+                    try {
+                        var r = await window.mayoBeginPacked(tol, mode);
+                        return (r === undefined || r === null) ? "NULLRESULT" : String(r);
+                    } catch (e) {
+                        return "JSERR " + ((e && e.message) ? e.message : String(e));
+                    }
+                    """,
+                    arguments: ["tol": tolerance, "mode": mode],
+                    stage: "开始解析（压缩）"
+                )
+                if let text = raw as? String, !text.hasPrefix("JSERR"), !text.hasPrefix("NULLRESULT") {
+                    beginText = text
+                }
+            } catch {
+                beginText = nil
             }
-            """,
-            arguments: ["tol": tolerance, "mode": mode],
-            stage: "开始解析"
-        )
+        }
 
-        guard let beginText = beginRaw as? String, !beginText.isEmpty else {
+        if beginText == nil {
+            status = "传输文件…"
+            try await upload(view, base64: data.base64EncodedString())
+            let raw = try await call(
+                view,
+                body: """
+                try {
+                    var r = await window.mayoBeginBuffer(tol, mode);
+                    return (r === undefined || r === null) ? "NULLRESULT" : String(r);
+                } catch (e) {
+                    return "JSERR " + ((e && e.message) ? e.message : String(e));
+                }
+                """,
+                arguments: ["tol": tolerance, "mode": mode],
+                stage: "开始解析"
+            )
+            beginText = raw as? String
+        }
+
+        guard let beginText, !beginText.isEmpty else {
             let detail = await diagnose(view)
             throw StepMeshError.engine("转换没有返回结果。" + detail)
         }
@@ -335,7 +385,12 @@ final class StepMesher: NSObject, ObservableObject {
                          indexOffset: $0.iStart, indexCount: $0.iCount)
             },
             tolerance: meta.tolerance ?? 0,
-            angular: meta.angular ?? 0
+            angular: meta.angular ?? 0,
+            note: {
+                let skipped = meta.skipped ?? 0
+                guard skipped > 0 else { return "" }
+                return "其中 \(skipped) 个实体超出手机端算力，已略过"
+            }()
         )
         MeshCache.save(mesh, for: url)
         status = ""
@@ -390,11 +445,52 @@ final class StepMesher: NSObject, ObservableObject {
         }
     }
 
+    /// 压缩后的分片上传
+    @MainActor
+    private func uploadPacked(_ view: WKWebView, base64: String) async throws {
+        guard let bytes = base64.data(using: .utf8) else { throw StepMeshError.engine("压缩数据编码失败。") }
+        let chunkSize = 262_144
+        let total = bytes.count
+        var offset = 0
+        _ = try? await call(view, body: "window.mayoPackedParts = []; return 'ok';", arguments: [:])
+        while offset < total {
+            let end = min(offset + chunkSize, total)
+            let piece = String(decoding: bytes[offset..<end], as: UTF8.self)
+            let result = try await call(
+                view,
+                body: "return window.mayoPushPacked(chunk);",
+                arguments: ["chunk": piece],
+                stage: "压缩上传 \(offset / chunkSize + 1)/\(max(1, (total + chunkSize - 1) / chunkSize))"
+            )
+            guard let text = result as? String, text == "ok" else {
+                throw StepMeshError.engine("压缩数据上传中断（\(offset)/\(total)）。")
+            }
+            offset = end
+        }
+    }
+
+    /// zlib(deflate) 压缩；失败就返回 nil，让上层走原始通道
+    static func deflate(_ data: Data) -> Data? {
+        guard !data.isEmpty, data.count > 1_048_576 else { return nil }
+        let capacity = data.count + 8192
+        var output = Data(count: capacity)
+        let written: Int = output.withUnsafeMutableBytes { dst in
+            guard let dstBase = dst.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return data.withUnsafeBytes { src in
+                guard let srcBase = src.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_encode_buffer(dstBase, capacity, srcBase, data.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written > 0, written < data.count else { return nil }
+        output.removeSubrange(written..<output.count)
+        return output
+    }
+
     /// 一次几十 MB 的字符串过桥不稳定，按小片取回来再拼。
     /// 单片太大时 WebKit 会直接抛 JS 异常，所以这里带「失败就减半重试」的自适应分片。
     @MainActor
     private func pull(_ view: WKWebView, which: String, total: Int) async throws -> String {
-        var chunk = 131_072
+        var chunk = 262_144
         var parts: [String] = []
 
         var offset = 0
