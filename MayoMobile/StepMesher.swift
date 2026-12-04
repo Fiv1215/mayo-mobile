@@ -383,27 +383,43 @@ final class StepMesher: NSObject, ObservableObject {
         }
     }
 
-    /// 一次几十 MB 的字符串过桥不稳定，按 256KB 分片取回来再拼
+    /// 一次几十 MB 的字符串过桥不稳定，按小片取回来再拼。
+    /// 单片太大时 WebKit 会直接抛 JS 异常，所以这里带「失败就减半重试」的自适应分片。
     @MainActor
     private func pull(_ view: WKWebView, which: String, total: Int) async throws -> String {
-        let chunkSize = 1_048_576
-        var buffer = ""
-        buffer.reserveCapacity(total)
+        var chunk = 262_144
+        var parts: [String] = []
 
         var offset = 0
         while offset < total {
-            let piece = try await call(
-                view,
-                body: "var c = window.mayoChunk(which, start, length); return (c === undefined || c === null) ? '' : String(c);",
-                arguments: ["which": which, "start": offset, "length": chunkSize]
-            )
-            guard let text = piece as? String, !text.isEmpty else {
-                throw StepMeshError.engine("网格传输中断（\(offset)/\(total)）。")
+            let length = min(chunk, total - offset)
+            do {
+                let piece = try await call(
+                    view,
+                    body: """
+                    try {
+                        var c = window.mayoChunk(which, start, length);
+                        return (c === undefined || c === null) ? "" : String(c);
+                    } catch (e) {
+                        return "";
+                    }
+                    """,
+                    arguments: ["which": which, "start": offset, "length": length]
+                )
+                guard let text = piece as? String, !text.isEmpty else {
+                    throw StepMeshError.engine("网格传输中断（\(offset)/\(total)）。")
+                }
+                parts.append(text)
+                offset += text.count
+            } catch {
+                if chunk > 32_768 {
+                    chunk /= 2          // 桥接撑不住就换更小的片，不整体失败
+                    continue
+                }
+                throw StepMeshError.engine("网格传输中断（\(offset)/\(total)）：\(error.localizedDescription)")
             }
-            buffer += text
-            offset += text.count
         }
-        return buffer
+        return parts.joined()
     }
 
     @MainActor
