@@ -13,7 +13,6 @@ struct ViewerScreen: View {
     @State private var showColors = false
     @State private var showWireframe = false
     @State private var isLoaded = false
-    @State private var hidden: Set<Int> = []
     @State private var errorText: String?
 
     var body: some View {
@@ -126,21 +125,18 @@ struct ViewerScreen: View {
         .sheet(isPresented: $showTree) {
             ModelTreeSheet(
                 names: engine.nodeNames.isEmpty ? [item.name] : engine.nodeNames,
-                hidden: $hidden,
+                hidden: engine.hiddenIndices,
                 selected: engine.selectedIndex,
                 onSelect: { index in
-                    if hidden.contains(index) { hidden.remove(index) }
+                    if engine.hiddenIndices.contains(index) { engine.setHidden(false, at: index) }
                     engine.select(index)
-                }
+                },
+                onToggleHidden: { index in engine.toggleHidden(index) }
             )
             .presentationDetents([.height(220), .medium])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(22)
-            .onChange(of: hidden) { _, newValue in
-                for index in 0..<engine.nodeNames.count {
-                    engine.setHidden(newValue.contains(index), at: index)
-                }
-            }
+
         }
     }
 
@@ -194,9 +190,16 @@ struct ViewerScreen: View {
             ToolGlyph(systemName: "arrow.up.left.and.arrow.down.right", active: false) {
                 engine.frameAll()
             }
-            ToolGlyph(systemName: "cube", active: false) { engine.apply(.iso) }
-            ToolGlyph(systemName: "rectangle", active: false) { engine.apply(.front) }
-            ToolGlyph(systemName: "square", active: false) { engine.apply(.top) }
+
+            // 三个视图键合成一个下拉：七种标准视图都在这儿
+            ViewMenuButton { view in engine.apply(view) }
+
+            ToolGlyph(systemName: "eye.slash", active: false) {
+                guard let index = engine.selectedIndex else { return }
+                engine.setHidden(true, at: index)
+            }
+            .opacity(engine.selectedIndex == nil ? 0.4 : 1)
+
             ToolGlyph(systemName: "cube.transparent", active: showWireframe) {
                 showWireframe.toggle()
                 engine.setWireframe(showWireframe)
@@ -237,6 +240,47 @@ private struct CircleIconButton: View {
     }
 }
 
+private struct ViewMenuButton: View {
+    let onPick: (ViewerEngine.StandardView) -> Void
+
+    private static let items: [(String, ViewerEngine.StandardView)] = [
+        ("等轴测", .iso),
+        ("前视", .front),
+        ("后视", .back),
+        ("左视", .left),
+        ("右视", .right),
+        ("俯视", .top),
+        ("仰视", .bottom)
+    ]
+
+    var body: some View {
+        Menu {
+            ForEach(Array(Self.items.enumerated()), id: \.offset) { _, item in
+                Button {
+                    Haptics.tap()
+                    onPick(item.1)
+                } label: {
+                    Label(item.0, systemImage: "cube")
+                }
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "cube")
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundStyle(Theme.label.opacity(0.66))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 6.5, weight: .bold))
+                    .foregroundStyle(Theme.tertiary)
+                    .offset(x: 4, y: 2)
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+    }
+}
+
 private struct ToolGlyph: View {
     let systemName: String
     let active: Bool
@@ -272,9 +316,10 @@ private struct ToolGlyph: View {
 
 private struct ModelTreeSheet: View {
     let names: [String]
-    @Binding var hidden: Set<Int>
+    let hidden: Set<Int>
     let selected: Int?
     let onSelect: (Int) -> Void
+    let onToggleHidden: (Int) -> Void
 
     var body: some View {
         ScrollView {
@@ -294,7 +339,7 @@ private struct ModelTreeSheet: View {
                         Spacer()
 
                         Button {
-                            if hidden.contains(index) { hidden.remove(index) } else { hidden.insert(index) }
+                            onToggleHidden(index)
                         } label: {
                             Image(systemName: hidden.contains(index) ? "eye.slash" : "eye")
                                 .font(.system(size: 13, weight: .regular))

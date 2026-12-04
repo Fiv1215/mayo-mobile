@@ -17,6 +17,8 @@ final class ViewerEngine: ObservableObject {
     @Published private(set) var loadError: String?
     /// 当前选中的实体下标（模型树里同步高亮）
     @Published private(set) var selectedIndex: Int?
+    /// 被隐藏的实体下标（模型树与工具栏共用同一份状态）
+    @Published private(set) var hiddenIndices: Set<Int> = []
     /// 边线总开关（用户在设置里关掉之后，线框模式仍要能临时把线拿出来）
     private var edgesEnabled = true
     private var wireframeOn = false
@@ -272,6 +274,7 @@ final class ViewerEngine: ObservableObject {
         parts = []
         sourceMesh = nil
         hiddenParts = []
+        hiddenIndices = []
         partColors = [:]
         selectedIndex = nil
     }
@@ -468,9 +471,14 @@ final class ViewerEngine: ObservableObject {
         requestRedraw()
     }
 
+    func toggleHidden(_ index: Int) {
+        setHidden(!hiddenParts.contains(index), at: index)
+    }
+
     func setHidden(_ hidden: Bool, at index: Int) {
         guard index >= 0, index < contentRoot.childNodes.count else { return }
         if hidden { hiddenParts.insert(index) } else { hiddenParts.remove(index) }
+        hiddenIndices = hiddenParts
         contentRoot.childNodes[index].isHidden = hidden
         if hidden, selectedIndex == index { select(nil) }
         applyEdgeVisibility()
@@ -631,15 +639,18 @@ final class ViewerEngine: ObservableObject {
         return SCNVector3(v.x / length, v.y / length, v.z / length)
     }
 
-    enum StandardView { case iso, front, top, side }
+    enum StandardView { case iso, front, back, left, right, top, bottom }
 
     func apply(_ view: StandardView) {
         animateCamera {
             switch view {
-            case .iso:   setView(yaw: 0.62, pitch: 0.42)
-            case .front: setView(yaw: 0, pitch: 0)
-            case .top:   setView(yaw: 0, pitch: 1.45)
-            case .side:  setView(yaw: .pi / 2, pitch: 0)
+            case .iso:    setView(yaw: 0.62, pitch: 0.42)
+            case .front:  setView(yaw: 0, pitch: 0)
+            case .back:   setView(yaw: .pi, pitch: 0)
+            case .left:   setView(yaw: -.pi / 2, pitch: 0)
+            case .right:  setView(yaw: .pi / 2, pitch: 0)
+            case .top:    setView(yaw: 0, pitch: 1.45)
+            case .bottom: setView(yaw: 0, pitch: -1.45)
             }
             distance = fitDistance
             updateCamera()
