@@ -359,11 +359,12 @@ final class ViewerEngine: ObservableObject {
             return
         }
 
-        let lineMaterial = SCNMaterial()
-        lineMaterial.fillMode = .lines
-        lineMaterial.lightingModel = .constant
-        lineMaterial.diffuse.contents = UIColor(white: 0.22, alpha: 1)
-        lineMaterial.writesToDepthBuffer = true
+        // 最后的兜底：没有 B-rep 边线（STL 之类）就把三角面按线段描一遍
+        let triangleMaterial = SCNMaterial()
+        triangleMaterial.fillMode = .lines
+        triangleMaterial.lightingModel = .constant
+        triangleMaterial.diffuse.contents = UIColor(white: 0.22, alpha: 1)
+        triangleMaterial.writesToDepthBuffer = true
 
         var targets: [SCNNode] = []
         contentRoot.enumerateHierarchy { node, _ in
@@ -371,7 +372,7 @@ final class ViewerEngine: ObservableObject {
         }
         for node in targets {
             guard let geometry = (node.geometry?.copy() as? SCNGeometry) else { continue }
-            geometry.materials = [lineMaterial]
+            geometry.materials = [triangleMaterial]
             let copy = SCNNode(geometry: geometry)
             copy.name = (node.name ?? "edge") + "-edge"
             copy.scale = SCNVector3(1.0004, 1.0004, 1.0004)
