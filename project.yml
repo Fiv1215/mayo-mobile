@@ -37,7 +37,7 @@ targets:
       path: MayoMobile/Info.plist
       properties:
         CFBundleDisplayName: Mayo
-        CFBundleShortVersionString: "1.2"
+        CFBundleShortVersionString: "1.3"
         CFBundleVersion: "20"
         UILaunchScreen:
           UIImageName: LaunchMark

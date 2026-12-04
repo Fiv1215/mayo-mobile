@@ -319,7 +319,18 @@
     return { positions: positions, indices: indices, normals: normals, faces: faces };
   }
 
-  window.mayoBegin = async function (inputBase64, userTolerance, mode) {
+  // 大装配的 STEP base64 可能有几十 MB，直接当参数塞进 callAsyncJavaScript 会撑爆桥接。
+// 改成按块推送进来，再在页面内部解析，桥接每次只走 256KB。
+window.mayoBuf = "";
+window.mayoPush = function (chunk) {
+  window.mayoBuf += String(chunk);
+  return "ok";
+};
+window.mayoBeginBuffer = function (userTolerance, mode) {
+  return window.mayoBegin(window.mayoBuf, userTolerance, mode);
+};
+
+window.mayoBegin = async function (inputBase64, userTolerance, mode) {
     // mode="safe" 时不走解析边线，曲面也放宽一点，保证一定能出图
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
     try {
@@ -429,6 +440,7 @@
       });
     } catch (e) {
       positionsBase64 = "";
+      window.mayoBuf = "";
       indicesBase64 = "";
       edgesBase64 = "";
       normalsBase64 = "";

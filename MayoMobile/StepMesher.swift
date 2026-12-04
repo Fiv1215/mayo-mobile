@@ -190,17 +190,21 @@ final class StepMesher: NSObject, ObservableObject {
     private func run(view: WKWebView, input: String, mode: String, url: URL) async throws -> ConvertedMesh {
         status = mode == "safe" ? "兼容模式解析…" : "解析几何…"
 
+        // 先把 base64 分块推给页面，避免把几十 MB 的字符串当参数过桥
+        status = "传输文件…"
+        try await upload(view, base64: input)
+
         let beginRaw = try await call(
             view,
             body: """
             try {
-                var r = await window.mayoBegin(input, tol, mode);
+                var r = await window.mayoBeginBuffer(tol, mode);
                 return (r === undefined || r === null) ? "NULLRESULT" : String(r);
             } catch (e) {
                 return "JSERR " + ((e && e.message) ? e.message : String(e));
             }
             """,
-            arguments: ["input": input, "tol": tolerance, "mode": mode]
+            arguments: ["tol": tolerance, "mode": mode]
         )
 
         guard let beginText = beginRaw as? String, !beginText.isEmpty else {
@@ -296,6 +300,31 @@ final class StepMesher: NSObject, ObservableObject {
             view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
                 continuation.resume(with: result)
             }
+        }
+    }
+
+    /// base64 分块推进页面（256KB 全是 4 的倍数，拼回去仍是合法 base64）
+    @MainActor
+    private func upload(_ view: WKWebView, base64: String) async throws {
+        guard let bytes = base64.data(using: .utf8) else {
+            throw StepMeshError.engine("文件编码失败。")
+        }
+        let chunkSize = 262_144
+        let total = bytes.count
+        var offset = 0
+        _ = try? await call(view, body: "window.mayoBuf = ''; return 'ok';", arguments: [:])
+        while offset < total {
+            let end = min(offset + chunkSize, total)
+            let piece = String(decoding: bytes[offset..<end], as: UTF8.self)
+            let result = try await call(
+                view,
+                body: "return window.mayoPush(chunk);",
+                arguments: ["chunk": piece]
+            )
+            guard let text = result as? String, text == "ok" else {
+                throw StepMeshError.engine("文件传输中断（\(offset)/\(total)）。")
+            }
+            offset = end
         }
     }
 
