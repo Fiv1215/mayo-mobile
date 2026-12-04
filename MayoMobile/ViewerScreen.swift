@@ -196,15 +196,58 @@ private struct ToolGlyph: View {
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(
-                            active ? Color.white.opacity(0.55) : Color.white.opacity(0.55),
-                            lineWidth: 0.6
-                        )
+                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
                 }
                 .shadow(color: active ? Theme.accent.opacity(0.28) : Color.black.opacity(0.05),
                         radius: active ? 8 : 3, y: 2)
         }
         .buttonStyle(GlassPressStyle())
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: active)
+    }
+}
+
+private struct ModelTreeSheet: View {
+    let names: [String]
+    @Binding var hidden: Set<Int>
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                    HStack(spacing: 12) {
+                        Image(systemName: "cube")
+                            .font(.system(size: 14, weight: .light))
+                            .foregroundStyle(Theme.tertiary)
+                            .frame(width: 20)
+
+                        Text(name)
+                            .font(Theme.body(15))
+                            .foregroundStyle(hidden.contains(index) ? Theme.tertiary : Theme.label)
+                            .lineLimit(1)
+
+                        Spacer()
+
+                        Button {
+                            if hidden.contains(index) { hidden.remove(index) } else { hidden.insert(index) }
+                        } label: {
+                            Image(systemName: hidden.contains(index) ? "eye.slash" : "eye")
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(Theme.tertiary)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(Theme.grouped))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 6)
+
+                    if index < names.count - 1 {
+                        Hairline().padding(.leading, 52)
+                    }
+                }
+            }
+            .padding(.top, 10)
+        }
+        .background(Color.white)
     }
 }
