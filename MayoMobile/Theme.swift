@@ -13,6 +13,8 @@ enum Theme {
     static let card = Color.white
     static let accent = Color(hex: 0x0071E3)
     static let checkBlue = Color(hex: 0x0A84FF)
+    /// CAD 选中色（和视口里的高亮一致）
+    static let selection = Color(hex: 0xFF951F)
 
     // 圆角：和 iOS 的 continuous corner 保持一致，视觉上比普通圆角更“顺”
     static let radiusCard: CGFloat = 16

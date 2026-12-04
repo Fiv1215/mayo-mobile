@@ -15,6 +15,16 @@ final class ViewerEngine: ObservableObject {
     /// 转换结果摘要，直接显示在视口里，参数是不是真生效一眼能看出来
     @Published private(set) var stats: String = ""
     @Published private(set) var loadError: String?
+    /// 当前选中的实体下标（模型树里同步高亮）
+    @Published private(set) var selectedIndex: Int?
+    /// 边线总开关（用户在设置里关掉之后，线框模式仍要能临时把线拿出来）
+    private var edgesEnabled = true
+    private var wireframeOn = false
+
+    /// CAD 里的选中色：橙，浅灰底上一眼能认出来
+    static let selectionColor = UIColor(red: 1.0, green: 0.585, blue: 0.12, alpha: 1)
+    private static let selectionGlow = UIColor(red: 0.34, green: 0.16, blue: 0.0, alpha: 1)
+    private static let bodyColor = UIColor(white: 0.965, alpha: 1)
 
     // 相机用「轨道参数」维护，手势与预置视图都改这几个量，避免直接摆机位产生的别扭感
     /// 旋转轴固定为零件自身中心，平移只改相机侧向偏移，转起来不会甩出去
@@ -99,6 +109,7 @@ final class ViewerEngine: ObservableObject {
 
     func load(url: URL, showEdges: Bool) {
         loadError = nil
+        edgesEnabled = showEdges
         resetContent()
         do {
             let root = try Self.makeSceneRoot(url: url)
@@ -119,6 +130,7 @@ final class ViewerEngine: ObservableObject {
     /// STEP 转换出来的三角网格直接喂给 SceneKit
     func load(mesh: ConvertedMesh, showEdges: Bool) {
         loadError = nil
+        edgesEnabled = showEdges
         resetContent()
         creaseEdges = mesh.edgePositions.isEmpty ? MeshFactory.edges(from: mesh) : MeshFactory.lines(from: mesh.edgePositions)
 
@@ -169,6 +181,46 @@ final class ViewerEngine: ObservableObject {
         let center = (lo + hi) / 2
         let radius = max(simd_length(hi - lo) / 2, 0.001)
         return (SCNVector3(center.x, center.y, center.z), radius)
+    }
+
+    // MARK: - 选中
+
+    /// 高亮某个实体；传 nil 取消选中
+    func select(_ index: Int?) {
+        guard index != selectedIndex else { return }
+        selectedIndex = index
+        for (i, node) in contentRoot.childNodes.enumerated() {
+            paint(node, selected: i == index)
+        }
+        requestRedraw()
+    }
+
+    private func paint(_ node: SCNNode, selected: Bool) {
+        node.enumerateHierarchy { n, _ in
+            guard let geometry = n.geometry else { return }
+            for material in geometry.materials {
+                material.diffuse.contents = selected ? Self.selectionColor : Self.bodyColor
+                material.emission.contents = selected ? Self.selectionGlow : UIColor(white: 0, alpha: 1)
+            }
+        }
+        // 线框模式下实体本身是透明的，选中的那个留一层淡橙，刚好能“亮起来”
+        if wireframeOn {
+            node.opacity = selected ? 0.34 : 0
+        } else {
+            node.opacity = 1
+        }
+    }
+
+    /// 命中检测用：把命中的节点反查成第几个实体
+    func partIndex(for node: SCNNode) -> Int? {
+        var current: SCNNode? = node
+        while let candidate = current {
+            if candidate.parent === contentRoot {
+                return contentRoot.childNodes.firstIndex(where: { $0 === candidate })
+            }
+            current = candidate.parent
+        }
+        return nil
     }
 
     func report(_ message: String) {
@@ -263,15 +315,21 @@ final class ViewerEngine: ObservableObject {
     }
 
     func setWireframe(_ on: Bool) {
-        contentRoot.enumerateHierarchy { node, _ in
-            guard let geometry = node.geometry, !(node.name ?? "").hasSuffix("-edge") else { return }
-            geometry.materials.forEach { $0.fillMode = on ? .lines : .fill }
-        }
-        if on {
-            edgeNodes.forEach { $0.isHidden = true }
+        wireframeOn = on
+        if creaseEdges != nil {
+            // 有 B-rep 轮廓线：实体透明化，只显示零件边界，就是 NX 那种线框显示
+            for (i, node) in contentRoot.childNodes.enumerated() {
+                node.opacity = on ? (i == selectedIndex ? 0.34 : 0) : 1
+            }
+            if on, edgeNodes.isEmpty { rebuildEdges() }
+            edgeNodes.forEach { $0.isHidden = on ? false : !edgesEnabled }
         } else {
-            if edgeNodes.isEmpty { rebuildEdges() }
-            edgeNodes.forEach { $0.isHidden = false }
+            // 没有轮廓线（STL 之类）：退回三角线框
+            contentRoot.enumerateHierarchy { node, _ in
+                guard let geometry = node.geometry, !(node.name ?? "").hasSuffix("-edge") else { return }
+                geometry.materials.forEach { $0.fillMode = on ? .lines : .fill }
+            }
+            edgeNodes.forEach { $0.isHidden = on }
         }
         requestRedraw()
     }
@@ -287,6 +345,7 @@ final class ViewerEngine: ObservableObject {
     func setHidden(_ hidden: Bool, at index: Int) {
         guard index >= 0, index < contentRoot.childNodes.count else { return }
         contentRoot.childNodes[index].isHidden = hidden
+        if hidden, selectedIndex == index { select(nil) }
     }
 
     func clearEdges() {
@@ -499,6 +558,13 @@ final class OrbitSCNView: SCNView {
         doubleTap.numberOfTapsRequired = 2
         doubleTap.delegate = self
         addGestureRecognizer(doubleTap)
+
+        // 单击 = 选实体：先把双击认定抢过去，否则双击复位会顺带选中一下
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.delegate = self
+        singleTap.require(toFail: doubleTap)
+        addGestureRecognizer(singleTap)
     }
 
     @objc private func handleOrbit(_ gesture: UIPanGestureRecognizer) {
@@ -523,6 +589,25 @@ final class OrbitSCNView: SCNView {
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         engine?.frameAll()
+    }
+
+    /// 点空白处取消选中，点到实体就选中它
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard let engine else { return }
+        let point = gesture.location(in: self)
+        let hits = hitTest(point, options: [
+            .searchMode: SCNHitTestSearchMode.all.rawValue,
+            .ignoreHiddenNodes: true,
+            .backFaceCulling: false
+        ])
+        for hit in hits {
+            if let index = engine.partIndex(for: hit.node) {
+                engine.select(index)
+                Haptics.tap()
+                return
+            }
+        }
+        engine.select(nil)
     }
 }
 

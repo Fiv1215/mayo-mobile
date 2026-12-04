@@ -41,6 +41,31 @@ struct ViewerScreen: View {
 
             VStack(spacing: 6) {
                 Spacer()
+                if let index = engine.selectedIndex,
+                   index < engine.nodeNames.count {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Theme.selection)
+                            .frame(width: 6, height: 6)
+                        Text(engine.nodeNames[index])
+                            .font(Theme.body(12))
+                            .foregroundStyle(Theme.label)
+                        Button {
+                            engine.select(nil)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Theme.tertiary)
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.leading, 12)
+                    .padding(.trailing, 6)
+                    .padding(.vertical, 5)
+                    .glass(radius: 999, strength: 0.85)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
                 if !engine.stats.isEmpty {
                     Text(engine.stats)
                         .font(Theme.body(10))
@@ -85,7 +110,12 @@ struct ViewerScreen: View {
         .sheet(isPresented: $showTree) {
             ModelTreeSheet(
                 names: engine.nodeNames.isEmpty ? [item.name] : engine.nodeNames,
-                hidden: $hidden
+                hidden: $hidden,
+                selected: engine.selectedIndex,
+                onSelect: { index in
+                    if hidden.contains(index) { hidden.remove(index) }
+                    engine.select(index)
+                }
             )
             .presentationDetents([.height(220), .medium])
             .presentationDragIndicator(.visible)
@@ -146,7 +176,7 @@ struct ViewerScreen: View {
             ToolGlyph(systemName: "cube", active: false) { engine.apply(.iso) }
             ToolGlyph(systemName: "rectangle", active: false) { engine.apply(.front) }
             ToolGlyph(systemName: "square", active: false) { engine.apply(.top) }
-            ToolGlyph(systemName: "grid", active: showWireframe) {
+            ToolGlyph(systemName: "cube.transparent", active: showWireframe) {
                 showWireframe.toggle()
                 engine.setWireframe(showWireframe)
             }
@@ -222,20 +252,22 @@ private struct ToolGlyph: View {
 private struct ModelTreeSheet: View {
     let names: [String]
     @Binding var hidden: Set<Int>
+    let selected: Int?
+    let onSelect: (Int) -> Void
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
                 ForEach(Array(names.enumerated()), id: \.offset) { index, name in
                     HStack(spacing: 12) {
-                        Image(systemName: "cube")
+                        Image(systemName: selected == index ? "cube.fill" : "cube")
                             .font(.system(size: 14, weight: .light))
-                            .foregroundStyle(Theme.tertiary)
+                            .foregroundStyle(selected == index ? Theme.selection : Theme.tertiary)
                             .frame(width: 20)
 
                         Text(name)
-                            .font(Theme.body(15))
-                            .foregroundStyle(hidden.contains(index) ? Theme.tertiary : Theme.label)
+                            .font(selected == index ? Theme.title(15) : Theme.body(15))
+                            .foregroundStyle(hidden.contains(index) ? Theme.tertiary : (selected == index ? Theme.selection : Theme.label))
                             .lineLimit(1)
 
                         Spacer()
@@ -253,6 +285,18 @@ private struct ModelTreeSheet: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 6)
+                    .background {
+                        if selected == index {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Theme.selection.opacity(0.10))
+                                .padding(.horizontal, 12)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        onSelect(index)
+                        Haptics.tap()
+                    }
 
                     if index < names.count - 1 {
                         Hairline().padding(.leading, 52)
