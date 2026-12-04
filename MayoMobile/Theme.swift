@@ -69,3 +69,84 @@ extension View {
         modifier(CardBackground(radius: radius))
     }
 }
+
+// MARK: - 液态玻璃（Liquid Glass）
+
+/// 苹果 26 那套「液态玻璃」的近似实现：半透明材质 + 高光流动 + 内侧亮边 + 双层柔和投影。
+/// 系统 `.glassEffect` 只在 iOS 26 SDK 提供，这里用材质 + 渐变叠出同款质感，iOS 17 也能跑。
+struct GlassBackground: ViewModifier {
+    var radius: CGFloat = 26
+    var strength: Double = 1.0
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    // 玻璃厚度：顶部亮、底部暗，模拟光在曲面上折射
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .white.opacity(0.55 * strength), location: 0),
+                                    .init(color: .white.opacity(0.10 * strength), location: 0.42),
+                                    .init(color: .white.opacity(0.00), location: 0.66),
+                                    .init(color: .white.opacity(0.22 * strength), location: 1)
+                                ],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            )
+                        )
+                    // 液体流动的斜向高光
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [.clear, .white.opacity(0.30 * strength), .clear],
+                                startPoint: .init(x: 0.05, y: 0), endPoint: .init(x: 0.85, y: 1)
+                            )
+                        )
+                        .blendMode(.plusLighter)
+                        .opacity(0.7)
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.92), .white.opacity(0.30), .white.opacity(0.60)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+            }
+            .compositingGroup()
+            .shadow(color: .black.opacity(0.12), radius: 22, x: 0, y: 10)
+            .shadow(color: .black.opacity(0.05), radius: 4, x: 0, y: 1)
+    }
+}
+
+extension View {
+    /// 液态玻璃底：radius 传 999 得到胶囊
+    func glass(radius: CGFloat = 26, strength: Double = 1.0) -> some View {
+        modifier(GlassBackground(radius: radius, strength: strength))
+    }
+}
+
+/// 按下立刻有反馈：微缩 + 变淡，抬起弹回。配合触感反馈解决「点了没反应」的错觉。
+struct GlassPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.93 : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+/// 轻触感反馈，点一下就有回应
+enum Haptics {
+    @MainActor static func tap() {
+        let generator = UIImpactFeedbackGenerator(style: .soft)
+        generator.prepare()
+        generator.impactOccurred(intensity: 0.7)
+    }
+}

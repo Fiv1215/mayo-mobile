@@ -45,11 +45,9 @@ struct ViewerScreen: View {
                     Text(engine.stats)
                         .font(Theme.body(10))
                         .foregroundStyle(Theme.tertiary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule(style: .continuous).fill(.ultraThinMaterial)
-                        )
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .glass(radius: 999, strength: 0.5)
                 }
                 bottomBar
                     .padding(.horizontal, 16)
@@ -129,16 +127,9 @@ struct ViewerScreen: View {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Theme.tertiary)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 13)
                 .padding(.vertical, 8)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(.ultraThinMaterial)
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(Theme.hairline, lineWidth: 0.5)
-                )
+                .glass(radius: 999, strength: 0.85)
             }
 
             Spacer(minLength: 0)
@@ -163,16 +154,8 @@ struct ViewerScreen: View {
                 showTree = true
             }
         }
-        .padding(5)
-        .background(
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(Theme.hairline, lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.06), radius: 14, x: 0, y: 4)
+        .padding(6)
+        .glass(radius: 999)
     }
 }
 
@@ -186,10 +169,10 @@ private struct CircleIconButton: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.label)
                 .frame(width: 38, height: 38)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 0.5))
+                .glass(radius: 19)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GlassPressStyle())
+        .simultaneousGesture(TapGesture().onEnded { Haptics.tap() })
     }
 }
 
@@ -199,62 +182,29 @@ private struct ToolGlyph: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            Haptics.tap()          // 按下去立刻有触感，先给反馈再干活
+            action()
+        } label: {
             Image(systemName: systemName)
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(active ? Color.white : Theme.label)
-                .frame(width: 44, height: 40)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(active ? Theme.accent : Color.clear)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct ModelTreeSheet: View {
-    let names: [String]
-    @Binding var hidden: Set<Int>
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                    HStack(spacing: 12) {
-                        Image(systemName: "cube")
-                            .font(.system(size: 14, weight: .light))
-                            .foregroundStyle(Theme.tertiary)
-                            .frame(width: 20)
-
-                        Text(name)
-                            .font(Theme.body(15))
-                            .foregroundStyle(hidden.contains(index) ? Theme.tertiary : Theme.label)
-                            .lineLimit(1)
-
-                        Spacer()
-
-                        Button {
-                            if hidden.contains(index) { hidden.remove(index) } else { hidden.insert(index) }
-                        } label: {
-                            Image(systemName: hidden.contains(index) ? "eye.slash" : "eye")
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(Theme.tertiary)
-                                .frame(width: 30, height: 30)
-                                .background(Circle().fill(Theme.grouped))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 6)
-
-                    if index < names.count - 1 {
-                        Hairline().padding(.leading, 52)
-                    }
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(active ? Color.white : Theme.label.opacity(0.82))
+                .frame(width: 44, height: 38)
+                .background {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(active ? Theme.accent : Color.white.opacity(0.42))
                 }
-            }
-            .padding(.top, 10)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(
+                            active ? Color.white.opacity(0.55) : Color.white.opacity(0.55),
+                            lineWidth: 0.6
+                        )
+                }
+                .shadow(color: active ? Theme.accent.opacity(0.28) : Color.black.opacity(0.05),
+                        radius: active ? 8 : 3, y: 2)
         }
-        .background(Color.white)
+        .buttonStyle(GlassPressStyle())
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: active)
     }
 }

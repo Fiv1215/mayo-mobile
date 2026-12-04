@@ -163,14 +163,57 @@ final class StepMesher: NSObject, ObservableObject {
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { throw StepMeshError.unreadable }
 
         let view = try await readyWebView()
+        let input = data.base64EncodedString()
 
-        status = "解析几何…"
-        let beginRaw = try await call(view, body: "return await window.mayoBegin(input, tol);",
-                                      arguments: ["input": data.base64EncodedString(), "tol": tolerance])
-        guard let beginText = beginRaw as? String, let beginData = beginText.data(using: .utf8),
-              let meta = try? JSONDecoder().decode(BeginMeta.self, from: beginData) else {
+        // 先确认脚本真的加载了，否则后面的调用会报一句看不懂的 WKWebView 错误
+        let probe = try? await call(view, body: "return String(typeof window.mayoBegin);", arguments: [:])
+        if let kind = probe as? String, kind != "function" {
+            let detail = await diagnose(view)
+            throw StepMeshError.engine("转换脚本没有加载（mayoBegin=\(kind)）。" + detail)
+        }
+
+        do {
+            return try await run(view: view, input: input, mode: "normal", url: url)
+        } catch {
+            // 新管线的边线/高精度细分在某些文件上可能撑不住，退回兼容模式至少把模型画出来
+            status = "转用兼容模式重新解析…"
+            await clearStoredMesh()
+            do {
+                return try await run(view: view, input: input, mode: "safe", url: url)
+            } catch {
+                throw StepMeshError.engine(error.localizedDescription)
+            }
+        }
+    }
+
+    @MainActor
+    private func run(view: WKWebView, input: String, mode: String, url: URL) async throws -> ConvertedMesh {
+        status = mode == "safe" ? "兼容模式解析…" : "解析几何…"
+
+        let beginRaw = try await call(
+            view,
+            body: """
+            try {
+                var r = await window.mayoBegin(input, tol, mode);
+                return (r === undefined || r === null) ? "NULLRESULT" : String(r);
+            } catch (e) {
+                return "JSERR " + ((e && e.message) ? e.message : String(e));
+            }
+            """,
+            arguments: ["input": input, "tol": tolerance, "mode": mode]
+        )
+
+        guard let beginText = beginRaw as? String, !beginText.isEmpty else {
             let detail = await diagnose(view)
             throw StepMeshError.engine("转换没有返回结果。" + detail)
+        }
+        guard !beginText.hasPrefix("JSERR") else {
+            throw StepMeshError.engine(String(beginText.prefix(300)))
+        }
+        guard let beginData = beginText.data(using: .utf8),
+              let meta = try? JSONDecoder().decode(BeginMeta.self, from: beginData) else {
+            let detail = await diagnose(view)
+            throw StepMeshError.engine("转换结果无法解析：" + String(beginText.prefix(200)) + detail)
         }
         guard meta.ok else {
             var message = meta.error ?? "转换失败"
@@ -239,15 +282,10 @@ final class StepMesher: NSObject, ObservableObject {
         return mesh
     }
 
-    /// 必须用带 completionHandler 的重载：直接 `try await view.callAsyncJavaScript(...)`
-    /// 在这里会落到返回 Void 的那个重载上，JS 的返回值永远拿不到。
     @MainActor
-    private func call(_ view: WKWebView, body: String, arguments: [String: Any]) async throws -> Any {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
-            view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
-                continuation.resume(with: result)
-            }
-        }
+    private func clearStoredMesh() async {
+        guard let view = webView else { return }
+        _ = try? await call(view, body: "return window.mayoEnd();", arguments: [:])
     }
 
     /// 一次几十 MB 的字符串过桥不稳定，按 256KB 分片取回来再拼
@@ -261,7 +299,7 @@ final class StepMesher: NSObject, ObservableObject {
         while offset < total {
             let piece = try await call(
                 view,
-                body: "return window.mayoChunk(which, start, length);",
+                body: "var c = window.mayoChunk(which, start, length); return (c === undefined || c === null) ? '' : String(c);",
                 arguments: ["which": which, "start": offset, "length": chunkSize]
             )
             guard let text = piece as? String, !text.isEmpty else {
@@ -275,7 +313,7 @@ final class StepMesher: NSObject, ObservableObject {
 
     @MainActor
     private func diagnose(_ view: WKWebView) async -> String {
-        guard let raw = try? await call(view, body: "return window.mayoDiagnose();", arguments: [:]),
+        guard let raw = try? await call(view, body: "return String(window.mayoDiagnose());", arguments: [:]),
               let text = raw as? String else { return "" }
         return " 内核状态：\(text)"
     }

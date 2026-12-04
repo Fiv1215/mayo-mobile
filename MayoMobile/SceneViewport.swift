@@ -25,6 +25,9 @@ final class ViewerEngine: ObservableObject {
     private var orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     private var modelRadius: Float = 100
     private var viewSize = SIMD2<Float>(390, 844)
+
+    /// 渲染视图（弱引用，避免 SceneKit 和引擎互相持有）
+    weak var hostView: OrbitSCNView?
     private var didAutoFrame = false
 
     private var edgeNodes: [SCNNode] = []
@@ -255,6 +258,7 @@ final class ViewerEngine: ObservableObject {
             node.addChildNode(copy)
             edgeNodes.append(copy)
         }
+        requestRedraw()
     }
 
     func setWireframe(_ on: Bool) {
@@ -268,6 +272,7 @@ final class ViewerEngine: ObservableObject {
             if edgeNodes.isEmpty { rebuildEdges() }
             edgeNodes.forEach { $0.isHidden = false }
         }
+        requestRedraw()
     }
 
     /// 关掉双面渲染：背面不画，装配体内部和挖空的地方能直接看进去
@@ -275,6 +280,7 @@ final class ViewerEngine: ObservableObject {
         contentRoot.enumerateHierarchy { node, _ in
             node.geometry?.materials.forEach { $0.isDoubleSided = !hidden }
         }
+        requestRedraw()
     }
 
     func setHidden(_ hidden: Bool, at index: Int) {
@@ -319,6 +325,33 @@ final class ViewerEngine: ObservableObject {
         let offset = orientation.act(shift + SIMD3<Float>(0, 0, distance))
         cameraNode.simdPosition = SIMD3<Float>(pivot.x, pivot.y, pivot.z) + offset
         cameraNode.simdOrientation = orientation
+        requestRedraw()
+    }
+
+    /// SceneKit 在静止（isPlaying=false）时不会自己重画，必须显式要一帧
+    func requestRedraw() {
+        hostView?.setNeedsDisplay()
+    }
+
+    /// 相机做过渡动画时临时打开连续渲染，动画结束立刻关掉，既不卡也不费电
+    func pulseRendering(_ seconds: Double = 0.36) {
+        guard let hostView else { return }
+        hostView.isPlaying = true
+        hostView.setNeedsDisplay()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak hostView] in
+            hostView?.isPlaying = false
+             hostView?.setNeedsDisplay()
+        }
+    }
+
+    /// 带过渡的相机切换，和苹果自家 App 的视角切换一样是滑过去的
+    private func animateCamera(_ body: () -> Void, duration: Double = 0.34) {
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = duration
+        SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        body()
+        SCNTransaction.commit()
+        pulseRendering(duration + 0.1)
     }
 
     private func setView(yaw: Float, pitch: Float) {
@@ -346,13 +379,15 @@ final class ViewerEngine: ObservableObject {
     }
 
     func frameAll() {
-        let (newCenter, radius) = bounds
-        pivot = newCenter
-        shift = .zero
-        modelRadius = radius
-        distance = fitDistance
-        didAutoFrame = true
-        updateCamera()
+        animateCamera {
+            let (newCenter, radius) = bounds
+            pivot = newCenter
+            shift = .zero
+            modelRadius = radius
+            distance = fitDistance
+            didAutoFrame = true
+            updateCamera()
+        }
     }
 
     // MARK: 手势
@@ -398,14 +433,16 @@ final class ViewerEngine: ObservableObject {
     enum StandardView { case iso, front, top, side }
 
     func apply(_ view: StandardView) {
-        switch view {
-        case .iso:   setView(yaw: 0.62, pitch: 0.42)
-        case .front: setView(yaw: 0, pitch: 0)
-        case .top:   setView(yaw: 0, pitch: 1.45)
-        case .side:  setView(yaw: .pi / 2, pitch: 0)
+        animateCamera {
+            switch view {
+            case .iso:   setView(yaw: 0.62, pitch: 0.42)
+            case .front: setView(yaw: 0, pitch: 0)
+            case .top:   setView(yaw: 0, pitch: 1.45)
+            case .side:  setView(yaw: .pi / 2, pitch: 0)
+            }
+            distance = fitDistance
+            updateCamera()
         }
-        distance = fitDistance
-        updateCamera()
     }
 }
 
@@ -527,6 +564,7 @@ struct SceneViewport: UIViewRepresentable {
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.rendersContinuously = false
         view.isPlaying = false
+        engine.hostView = view
         return view
     }
 
@@ -537,5 +575,6 @@ struct SceneViewport: UIViewRepresentable {
         view.supersample = Self.supersample(for: settings.aaLevel)
         view.preferredFramesPerSecond = settings.adaptiveRefresh ? UIScreen.main.maximumFramesPerSecond : 60
         view.pointOfView = engine.cameraNode
+        engine.hostView = view
     }
 }

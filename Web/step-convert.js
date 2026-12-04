@@ -3,6 +3,10 @@
 // 最后 mayoEnd 释放。所有失败都以 JSON 形式返回，不抛异常，方便定位卡在哪一步。
 
 (function () {
+  window.__mayoErr = "";
+  window.addEventListener("error", function (e) {
+    window.__mayoErr = String((e && e.message) || e);
+  });
   var ocPromise = null;
   var stage = "boot";
   var positionsBase64 = "";
@@ -209,7 +213,12 @@
       // 边线走解析曲线，不跟着三角网格
       var eStart = edges.length;
       if (wantEdges) {
-        var line = extractEdges(oc, solids[s], edgeDeflection);
+        var line = { positions: [], count: 0 };
+        try {
+          line = extractEdges(oc, solids[s], edgeDeflection);
+        } catch (e) {
+          line = { positions: [], count: 0 };   // 边线是锦上添花，坏了也不能拖垮实体
+        }
         edgeCount += line.count;
         for (var d = 0; d < line.positions.length; d++) edges.push(line.positions[d]);
       }
@@ -310,7 +319,8 @@
     return { positions: positions, indices: indices, normals: normals, faces: faces };
   }
 
-  window.mayoBegin = async function (inputBase64, userTolerance) {
+  window.mayoBegin = async function (inputBase64, userTolerance, mode) {
+    // mode="safe" 时不走解析边线，曲面也放宽一点，保证一定能出图
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
     try {
       stage = "boot";
@@ -347,11 +357,12 @@
       // 角度公差之前锁死在 0.5rad（28.6°），曲面被它提前截断，光调弦高根本不出效果。
       var faceCount = countFaces(oc, shape);
       var tolerance = 0.001;
-      var angular = 0.035;
+      var safe = mode === "safe";
+      var angular = safe ? 0.09 : 0.035;
       if (typeof userTolerance === "number" && userTolerance > 0) tolerance = userTolerance;
       if (diagonal > 0 && diagonal * 1e-6 > tolerance) tolerance = diagonal * 1e-6;
 
-      var wantEdges = faceCount <= 6000;
+      var wantEdges = !safe && faceCount <= 6000;
       // 边线按解析曲线离散，偏差取件尺寸的 0.2‰，最小 0.005mm
       var edgeDeflection = diagonal > 0 ? Math.max(diagonal * 0.0002, 0.005) : 0.02;
 
@@ -364,10 +375,10 @@
       var retried = false;
 
       // 只降面数：先放角度，再放弦高
-      var budget = 700000;
+      var budget = safe ? 420000 : 700000;
       var guard = 0;
       while (triangles > budget && guard < 4) {
-        if (angular < 0.12) angular *= 1.8;
+        if (angular < 0.16) angular *= 1.7;
         else tolerance *= 1.6;
         result = buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
         triangles = result.indices.length / 3;
@@ -403,6 +414,7 @@
         tolerance: tolerance,
         angular: angular,
         edgeDeflection: edgeDeflection,
+        mode: safe ? "safe" : "normal",
         edgeCount: result.edgeCount || 0,
         retried: retried,
         diagonal: diagonal,
@@ -446,6 +458,8 @@
       occt: typeof window.OCCT,
       begin: typeof window.mayoBegin,
       page: (typeof location !== "undefined") ? location.href : "",
+      lastError: window.__mayoErr || "",
+      errorHook: typeof window.addEventListener,
       hasWasm: typeof WebAssembly
     });
   };
