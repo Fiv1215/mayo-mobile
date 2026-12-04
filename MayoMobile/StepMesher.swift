@@ -59,6 +59,22 @@ enum StepMeshError: LocalizedError {
 
 // MARK: - 把 Web 目录映射成 mayo-asset:// 资源，绕开 file:// 下 WASM 取不到的问题
 
+final class MayoStatusBridge: NSObject, WKScriptMessageHandler {
+    weak var owner: StepMesher?
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard let text = message.body as? String else { return }
+        let parts = text.split(separator: "|")
+        guard parts.count >= 3 else { return }
+        let done = Int(parts[1]) ?? 0
+        let total = Int(parts[2]) ?? 0
+        Task { @MainActor [weak owner] in
+            owner?.applyProgress(stage: String(parts[0]), done: done, total: total)
+        }
+    }
+}
+
 final class MayoAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "mayo-asset"
 
@@ -153,25 +169,9 @@ final class StepMesher: NSObject, ObservableObject {
     var tolerance: Double = 0.3
 
     private var webView: WKWebView?
+    private var statusBridge: MayoStatusBridge?
     private var pageReady = false
     private var pageContinuation: CheckedContinuation<Void, Error>?
-
-    private struct ProgressInfo: Decodable {
-        let stage: String
-        let done: Int
-        let total: Int
-
-        var text: String {
-            switch stage {
-            case "mesh": return total > 0 ? "解析曲面 \(done)/\(total)…" : "解析曲面…"
-            case "transfer": return "准备数据…"
-            case "read": return "读取 STEP…"
-            case "write": return "装载内核…"
-            case "boot": return "启动几何内核…"
-            default: return "解析中…"
-            }
-        }
-    }
 
     private struct BeginMeta: Decodable {
         let ok: Bool
@@ -219,8 +219,22 @@ final class StepMesher: NSObject, ObservableObject {
             do {
                 return try await run(view: view, data: data, mode: "safe", url: url)
             } catch {
-                throw StepMeshError.engine(error.localizedDescription)
+                let detail = await diagnose(view)
+                throw StepMeshError.engine(error.localizedDescription + detail)
             }
+        }
+    }
+
+    @MainActor
+    func applyProgress(stage: String, done: Int, total: Int) {
+        switch stage {
+        case "mesh":   status = total > 0 ? "解析曲面 \(done)/\(total)…" : "解析曲面…"
+        case "transfer": status = "准备数据…"
+        case "read":   status = "读取 STEP…"
+        case "write":  status = "装载内核…"
+        case "boot":   status = "启动几何内核…"
+        case "encode": status = "打包网格…"
+        default:       break
         }
     }
 
@@ -231,19 +245,6 @@ final class StepMesher: NSObject, ObservableObject {
         // 分块推给页面（1MB 一片，大装配也就十几片），比整串 base64 当参数稳得多
         status = "传输文件…"
         try await upload(view, base64: data.base64EncodedString())
-
-        // 解析期间持续把进度写回状态栏，大装配不会看着像死了
-        let poller = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                guard let self else { continue }
-                guard let raw = try? await self.call(view, body: "return String(window.mayoProgress());", arguments: [:]),
-                      let text = raw as? String,
-                      let info = try? JSONDecoder().decode(ProgressInfo.self, from: Data(text.utf8)) else { continue }
-                self.status = info.text
-            }
-        }
-        defer { poller.cancel() }
 
         let beginRaw = try await call(
             view,
@@ -387,7 +388,7 @@ final class StepMesher: NSObject, ObservableObject {
     /// 单片太大时 WebKit 会直接抛 JS 异常，所以这里带「失败就减半重试」的自适应分片。
     @MainActor
     private func pull(_ view: WKWebView, which: String, total: Int) async throws -> String {
-        var chunk = 262_144
+        var chunk = 131_072
         var parts: [String] = []
 
         var offset = 0
@@ -453,6 +454,10 @@ final class StepMesher: NSObject, ObservableObject {
         configuration.setURLSchemeHandler(MayoAssetSchemeHandler(), forURLScheme: MayoAssetSchemeHandler.scheme)
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.suppressesIncrementalRendering = true
+        let statusBridge = MayoStatusBridge()
+        statusBridge.owner = self
+        configuration.userContentController.add(statusBridge, name: "mayoStatus")
+        self.statusBridge = statusBridge
 
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self

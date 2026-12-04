@@ -15,6 +15,17 @@
   var normalsBase64 = "";
 
   window.__progress = { stage: "idle", done: 0, total: 0 };
+
+  // 进度用单向消息回原生：绝不在解析进行中再从原生发起 JS 调用，
+  // 否则 WebKit 会把后续抛出的异常算到那条还没返回的调用上（就是之前那句桥接异常）。
+  function report(stage, done, total) {
+    window.__progress = { stage: stage, done: done || 0, total: total || 0 };
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mayoStatus) {
+        window.webkit.messageHandlers.mayoStatus.postMessage(stage + "|" + (done || 0) + "|" + (total || 0));
+      }
+    } catch (e) {}
+  }
   function yieldTask() {
     return new Promise(function (resolve) { setTimeout(resolve, 0); });
   }
@@ -204,7 +215,7 @@
     var positions = [], indices = [], normals = [], edges = [], parts = [];
     var faces = 0, edgeCount = 0;
     for (var s = 0; s < solids.length; s++) {
-      window.__progress = { stage: "mesh", done: s, total: solids.length };
+      report("mesh", s, solids.length);
       // 每个实体之间把主线程交还给 WebKit：进度能刷新，页面也不会被判成卡死
       await yieldTask();
       var r = extract(oc, solids[s], tolerance, angular);
@@ -353,20 +364,20 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
     try {
       stage = "boot";
-      window.__progress = { stage: "boot", done: 0, total: 0 };
+      report("boot");
       var oc = await engine();
 
       stage = "write";
-      window.__progress = { stage: "write", done: 0, total: 0 };
+      report("write");
       oc.FS.writeFile("/in.step", inputBytes);
 
       stage = "read";
-      window.__progress = { stage: "read", done: 0, total: 0 };
+      report("read");
       var reader = new oc.STEPControl_Reader_1();
       var status = reader.ReadFile("/in.step");
 
       stage = "transfer";
-      window.__progress = { stage: "transfer", done: 0, total: 0 };
+      report("transfer");
       var roots = 0;
       try { roots = reader.NbRootsForTransfer(); } catch (e) { roots = 1; }
       if (!roots) {
@@ -424,6 +435,7 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       }
 
       stage = "encode";
+      report("encode", solids.length, solids.length);
       var posArray = new Float32Array(result.positions);
       var idxArray = new Uint32Array(result.indices);
       var edgeArray = new Float32Array(result.edges || []);
