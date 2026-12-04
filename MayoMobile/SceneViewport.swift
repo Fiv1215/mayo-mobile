@@ -47,6 +47,8 @@ final class ViewerEngine: ObservableObject {
     private var partEdgeNodes: [SCNNode?] = []
     private var partEdgePositions: [Float] = []
     private var parts: [MeshPart] = []
+    /// 没有 B-rep 边线时（重件会跳过），现场按实体算棱角线要用到原网格
+    private var sourceMesh: ConvertedMesh?
     private var hiddenParts: Set<Int> = []
     /// 用户手动给实体上的颜色（存 hex，方便和色板比对），没上过色的用默认浅灰
     private var partColors: [Int: UInt32] = [:]
@@ -152,6 +154,7 @@ final class ViewerEngine: ObservableObject {
         creaseEdges = canSplit
             ? nil
             : (mesh.edgePositions.isEmpty ? MeshFactory.edges(from: mesh) : MeshFactory.lines(from: mesh.edgePositions))
+        sourceMesh = (!canSplit && mesh.edgePositions.isEmpty) ? mesh : nil
 
         for part in parts {
             let node = SCNNode(geometry: MeshFactory.geometry(from: mesh, part: part))
@@ -163,7 +166,8 @@ final class ViewerEngine: ObservableObject {
         nodeNames = parts.map { $0.name }
         let tris = NumberFormatter.localizedString(from: NSNumber(value: mesh.triangles), number: .decimal)
         let edges = NumberFormatter.localizedString(from: NSNumber(value: mesh.edgePositions.count / 6), number: .decimal)
-        stats = "\(tris) 三角面 · \(edges) 段边线 · 弦高 \(String(format: "%.3f", mesh.tolerance))mm · 角度 \(String(format: "%.1f", mesh.angular * 180 / .pi))°"
+        let edgeText = mesh.edgePositions.isEmpty ? "棱角线" : "\(edges) 段边线"
+        stats = "\(tris) 三角面 · \(edgeText) · 弦高 \(String(format: "%.3f", mesh.tolerance))mm · 角度 \(String(format: "%.1f", mesh.angular * 180 / .pi))°"
         if !mesh.note.isEmpty { stats += " · " + mesh.note }
 
         // 旋转轴和取景都直接用零件自身的包围盒中心，不用等 SceneKit 算 boundingBox
@@ -266,6 +270,7 @@ final class ViewerEngine: ObservableObject {
         creaseEdges = nil
         partEdgePositions = []
         parts = []
+        sourceMesh = nil
         hiddenParts = []
         partColors = [:]
         selectedIndex = nil
@@ -331,6 +336,30 @@ final class ViewerEngine: ObservableObject {
                 guard stop > start else { continue }
                 let slice = Array(partEdgePositions[start..<stop])
                 guard let node = Self.lineNode(positions: slice, material: lineMaterial) else { continue }
+                node.name = "棱线 \(part.name)"
+                node.renderingOrder = 50
+                node.castsShadow = false
+                edgeRoot.addChildNode(node)
+                partEdgeNodes[index] = node
+                built += 1
+            }
+            if built > 0 {
+                applyEdgeVisibility()
+                requestRedraw()
+                return
+            }
+            partEdgeNodes.removeAll()
+        }
+
+        // 重件跳过了 B-rep 边线：按实体各自算一份棱角线，隐藏实体时才不会留下线
+        if partEdgePositions.isEmpty, let mesh = sourceMesh,
+           parts.count == contentRoot.childNodes.count, parts.count > 1 {
+            partEdgeNodes = Array(repeating: nil, count: parts.count)
+            var built = 0
+            for (index, part) in parts.enumerated() {
+                guard let geometry = MeshFactory.edges(from: mesh, part: part) else { continue }
+                geometry.materials = [lineMaterial]
+                let node = SCNNode(geometry: geometry)
                 node.name = "棱线 \(part.name)"
                 node.renderingOrder = 50
                 node.castsShadow = false

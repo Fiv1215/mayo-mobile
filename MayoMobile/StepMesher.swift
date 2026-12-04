@@ -985,6 +985,26 @@ enum MeshFactory {
 
     /// 兜底：从三角网格里提取折角边（没有 B-rep 边界数据时用）。
     /// 曲面内部不再画三角网，看见的就只有零件本来的结构棱。
+    /// 只算某一个实体自己的棱角线（重件没有 B-rep 边线时用它，隐藏实体才能把线一起藏掉）
+    static func edges(from mesh: ConvertedMesh, part: MeshPart) -> SCNGeometry? {
+        let pStart = part.vertexOffset * 3
+        let pStop = min(pStart + part.vertexCount * 3, mesh.positions.count)
+        guard pStop > pStart else { return nil }
+        var positions = Array(mesh.positions[pStart..<pStop])
+
+        let iStart = part.indexOffset
+        let iStop = min(iStart + part.indexCount, mesh.indices.count)
+        guard iStop > iStart else { return nil }
+        var indices = Array(mesh.indices[iStart..<iStop])
+        for k in indices.indices {
+            indices[k] = indices[k] >= UInt32(part.vertexOffset) ? indices[k] - UInt32(part.vertexOffset) : indices[k]
+        }
+
+        let sliced = ConvertedMesh(positions: positions, indices: indices, faces: 0,
+                                   triangles: indices.count / 3, milliseconds: 0)
+        return edges(from: sliced)
+    }
+
     static func edges(from mesh: ConvertedMesh) -> SCNGeometry? {
         let vertexCount = mesh.positions.count / 3
         let triangleCount = mesh.indices.count / 3

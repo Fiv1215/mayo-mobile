@@ -52,7 +52,7 @@ struct SettingsScreen: View {
                     HStack {
                         Label("版本", systemImage: "info.circle")
                         Spacer()
-                        Text("1.5 (29)")
+                        Text("1.5 (30)")
                             .foregroundStyle(Theme.tertiary)
                     }
                     HStack {
