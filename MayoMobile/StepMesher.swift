@@ -100,6 +100,28 @@ final class MayoAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             urlSchemeTask.didFailWithError(StepMeshError.unreadable)
             return
         }
+
+        // /localfile?p=<本地绝对路径>：把用户选的 STEP 原样交给页面，
+        // 不再 base64 编码、也不再一块块过桥，打开速度直接回到「读盘」的速度
+        if requestURL.path == "/localfile",
+           let comps = URLComponents(url: requestURL, resolvingAgainstBaseURL: false),
+           let raw = comps.queryItems?.first(where: { $0.name == "p" })?.value,
+           let localURL = URL(string: raw), localURL.isFileURL,
+           let data = try? Data(contentsOf: localURL, options: .mappedIfSafe) {
+            let headers = [
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(data.count),
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-store"
+            ]
+            if let response = HTTPURLResponse(url: requestURL, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers) {
+                urlSchemeTask.didReceive(response)
+            }
+            urlSchemeTask.didReceive(data)
+            urlSchemeTask.didFinish()
+            return
+        }
+
         guard let fileURL = fileURL(for: requestURL.path), let data = try? Data(contentsOf: fileURL) else {
             urlSchemeTask.didFailWithError(StepMeshError.unreadable)
             return
@@ -163,7 +185,6 @@ final class StepMesher: NSObject, ObservableObject {
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { throw StepMeshError.unreadable }
 
         let view = try await readyWebView()
-        let input = data.base64EncodedString()
 
         // 先确认脚本真的加载了，否则后面的调用会报一句看不懂的 WKWebView 错误
         let probe = try? await call(view, body: "return String(typeof window.mayoBegin);", arguments: [:])
@@ -173,13 +194,13 @@ final class StepMesher: NSObject, ObservableObject {
         }
 
         do {
-            return try await run(view: view, input: input, mode: "normal", url: url)
+            return try await run(view: view, data: data, mode: "normal", url: url)
         } catch {
             // 新管线的边线/高精度细分在某些文件上可能撑不住，退回兼容模式至少把模型画出来
             status = "转用兼容模式重新解析…"
             await clearStoredMesh()
             do {
-                return try await run(view: view, input: input, mode: "safe", url: url)
+                return try await run(view: view, data: data, mode: "safe", url: url)
             } catch {
                 throw StepMeshError.engine(error.localizedDescription)
             }
@@ -187,25 +208,42 @@ final class StepMesher: NSObject, ObservableObject {
     }
 
     @MainActor
-    private func run(view: WKWebView, input: String, mode: String, url: URL) async throws -> ConvertedMesh {
+    private func run(view: WKWebView, data: Data, mode: String, url: URL) async throws -> ConvertedMesh {
+        let filePath = url.path
         status = mode == "safe" ? "兼容模式解析…" : "解析几何…"
 
-        // 先把 base64 分块推给页面，避免把几十 MB 的字符串当参数过桥
-        status = "传输文件…"
-        try await upload(view, base64: input)
-
-        let beginRaw = try await call(
+        // 首选：页面自己通过 mayo-asset 直接把文件读进来（零拷贝，大装配也不卡）
+        status = "读取文件…"
+        var beginRaw = try await call(
             view,
             body: """
             try {
-                var r = await window.mayoBeginBuffer(tol, mode);
+                var r = await window.mayoLoadFile(path, tol, mode);
                 return (r === undefined || r === null) ? "NULLRESULT" : String(r);
             } catch (e) {
                 return "JSERR " + ((e && e.message) ? e.message : String(e));
             }
             """,
-            arguments: ["tol": tolerance, "mode": mode]
+            arguments: ["path": filePath, "tol": tolerance, "mode": mode]
         )
+
+        // 兜底：读不到就退回分块上传
+        if let text = beginRaw as? String, text.hasPrefix("JSERR") {
+            status = "传输文件…"
+            try await upload(view, base64: data.base64EncodedString())
+            beginRaw = try await call(
+                view,
+                body: """
+                try {
+                    var r = await window.mayoBeginBuffer(tol, mode);
+                    return (r === undefined || r === null) ? "NULLRESULT" : String(r);
+                } catch (e) {
+                    return "JSERR " + ((e && e.message) ? e.message : String(e));
+                }
+                """,
+                arguments: ["tol": tolerance, "mode": mode]
+            )
+        }
 
         guard let beginText = beginRaw as? String, !beginText.isEmpty else {
             let detail = await diagnose(view)
@@ -331,7 +369,7 @@ final class StepMesher: NSObject, ObservableObject {
     /// 一次几十 MB 的字符串过桥不稳定，按 256KB 分片取回来再拼
     @MainActor
     private func pull(_ view: WKWebView, which: String, total: Int) async throws -> String {
-        let chunkSize = 262_144
+        let chunkSize = 1_048_576
         var buffer = ""
         buffer.reserveCapacity(total)
 

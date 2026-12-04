@@ -162,17 +162,27 @@ struct ViewerScreen: View {
 private struct CircleIconButton: View {
     let systemName: String
     let action: () -> Void
+    @State private var pressed = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.label)
-                .frame(width: 38, height: 38)
-                .glass(radius: 19)
-        }
-        .buttonStyle(GlassPressStyle())
-        .simultaneousGesture(TapGesture().onEnded { Haptics.tap() })
+        Image(systemName: systemName)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Theme.label)
+            .frame(width: 44, height: 44)
+            .glass(radius: 22)
+            .contentShape(Circle())
+            .scaleEffect(pressed ? 0.92 : 1)
+            .animation(.spring(response: 0.18, dampingFraction: 0.72), value: pressed)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard !pressed else { return }
+                        pressed = true
+                        Haptics.tap()
+                        action()
+                    }
+                    .onEnded { _ in pressed = false }
+            )
     }
 }
 
@@ -180,25 +190,32 @@ private struct ToolGlyph: View {
     let systemName: String
     let active: Bool
     let action: () -> Void
+    @State private var pressed = false
 
     var body: some View {
-        Button {
-            Haptics.tap()          // 按下去立刻有触感，先给反馈再干活
-            action()
-        } label: {
-            ZStack {
-                if active {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Theme.accent.opacity(0.13))
-                }
-                Image(systemName: systemName)
-                    .font(.system(size: 15.5, weight: .medium))
-                    .foregroundStyle(active ? Theme.accent : Theme.label.opacity(0.66))
+        ZStack {
+            if active {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Theme.accent.opacity(0.13))
             }
-            .frame(width: 44, height: 38)
+            Image(systemName: systemName)
+                .font(.system(size: 15.5, weight: .medium))
+                .foregroundStyle(active ? Theme.accent : Theme.label.opacity(0.66))
         }
-        .buttonStyle(GlassPressStyle())
-        .animation(.easeOut(duration: 0.18), value: active)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+        .scaleEffect(pressed ? 0.92 : 1)
+        .animation(.spring(response: 0.18, dampingFraction: 0.72), value: pressed)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !pressed else { return }
+                    pressed = true
+                    Haptics.tap()
+                    action()                 // 手指一落下就执行，不等抬手，不再有“点了没反应”的错觉
+                }
+                .onEnded { _ in pressed = false }
+        )
     }
 }
 

@@ -326,11 +326,21 @@ window.mayoPush = function (chunk) {
   window.mayoBuf += String(chunk);
   return "ok";
 };
+window.mayoBegin = function (inputBase64, userTolerance, mode) {
+  return window.mayoBeginBytes(base64ToBytes(inputBase64), userTolerance, mode);
+};
+// 直接让原生层把本地文件喂进来（比 base64 快得多，也不用一块块过桥）
+window.mayoLoadFile = async function (path, userTolerance, mode) {
+  var res = await fetch("mayo-asset://local/localfile?p=" + encodeURIComponent(String(path)));
+  if (!res || !res.ok) throw new Error("无法读取文件：" + path);
+  var bytes = new Uint8Array(await res.arrayBuffer());
+  return window.mayoBeginBytes(bytes, userTolerance, mode);
+};
 window.mayoBeginBuffer = function (userTolerance, mode) {
   return window.mayoBegin(window.mayoBuf, userTolerance, mode);
 };
 
-window.mayoBegin = async function (inputBase64, userTolerance, mode) {
+window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
     // mode="safe" 时不走解析边线，曲面也放宽一点，保证一定能出图
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
     try {
@@ -338,7 +348,7 @@ window.mayoBegin = async function (inputBase64, userTolerance, mode) {
       var oc = await engine();
 
       stage = "write";
-      oc.FS.writeFile("/in.step", base64ToBytes(inputBase64));
+      oc.FS.writeFile("/in.step", inputBytes);
 
       stage = "read";
       var reader = new oc.STEPControl_Reader_1();
