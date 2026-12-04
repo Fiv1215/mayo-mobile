@@ -471,6 +471,15 @@ final class ViewerEngine: ObservableObject {
         requestRedraw()
     }
 
+    /// 一键恢复所有被隐藏的实体
+    func showAll() {
+        guard !hiddenParts.isEmpty else { return }
+        hiddenParts = []
+        hiddenIndices = []
+        repaintAll()
+        requestRedraw()
+    }
+
     func toggleHidden(_ index: Int) {
         setHidden(!hiddenParts.contains(index), at: index)
     }

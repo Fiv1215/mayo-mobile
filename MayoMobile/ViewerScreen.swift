@@ -194,11 +194,15 @@ struct ViewerScreen: View {
             // 三个视图键合成一个下拉：七种标准视图都在这儿
             ViewMenuButton { view in engine.apply(view) }
 
-            ToolGlyph(systemName: "eye.slash", active: false) {
+            ToolGlyph(
+                systemName: "eye.slash",
+                active: !engine.hiddenIndices.isEmpty,
+                onDoubleTap: { engine.showAll() }
+            ) {
                 guard let index = engine.selectedIndex else { return }
                 engine.setHidden(true, at: index)
             }
-            .opacity(engine.selectedIndex == nil ? 0.4 : 1)
+            .opacity(engine.selectedIndex == nil && engine.hiddenIndices.isEmpty ? 0.4 : 1)
 
             ToolGlyph(systemName: "cube.transparent", active: showWireframe) {
                 showWireframe.toggle()
@@ -284,8 +288,11 @@ private struct ViewMenuButton: View {
 private struct ToolGlyph: View {
     let systemName: String
     let active: Bool
+    /// 连点两下（0.45s 内）触发，用来做「全部显示」这类快捷动作
+    var onDoubleTap: (() -> Void)? = nil
     let action: () -> Void
     @State private var pressed = false
+    @State private var lastFire = Date.distantPast
 
     var body: some View {
         ZStack {
@@ -307,7 +314,14 @@ private struct ToolGlyph: View {
                     guard !pressed else { return }
                     pressed = true
                     Haptics.tap()
-                    action()                 // 手指一落下就执行，不等抬手，不再有“点了没反应”的错觉
+                    let now = Date()
+                    if let onDoubleTap, now.timeIntervalSince(lastFire) < 0.45 {
+                        lastFire = .distantPast
+                        onDoubleTap()
+                    } else {
+                        lastFire = now
+                        action()             // 手指一落下就执行，不等抬手，不再有“点了没反应”的错觉
+                    }
                 }
                 .onEnded { _ in pressed = false }
         )
