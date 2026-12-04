@@ -156,6 +156,23 @@ final class StepMesher: NSObject, ObservableObject {
     private var pageReady = false
     private var pageContinuation: CheckedContinuation<Void, Error>?
 
+    private struct ProgressInfo: Decodable {
+        let stage: String
+        let done: Int
+        let total: Int
+
+        var text: String {
+            switch stage {
+            case "mesh": return total > 0 ? "解析曲面 \(done)/\(total)…" : "解析曲面…"
+            case "transfer": return "准备数据…"
+            case "read": return "读取 STEP…"
+            case "write": return "装载内核…"
+            case "boot": return "启动几何内核…"
+            default: return "解析中…"
+            }
+        }
+    }
+
     private struct BeginMeta: Decodable {
         let ok: Bool
         let vertices: Int?
@@ -209,41 +226,37 @@ final class StepMesher: NSObject, ObservableObject {
 
     @MainActor
     private func run(view: WKWebView, data: Data, mode: String, url: URL) async throws -> ConvertedMesh {
-        let filePath = url.path
         status = mode == "safe" ? "兼容模式解析…" : "解析几何…"
 
-        // 首选：页面自己通过 mayo-asset 直接把文件读进来（零拷贝，大装配也不卡）
-        status = "读取文件…"
-        var beginRaw = try await call(
+        // 分块推给页面（1MB 一片，大装配也就十几片），比整串 base64 当参数稳得多
+        status = "传输文件…"
+        try await upload(view, base64: data.base64EncodedString())
+
+        // 解析期间持续把进度写回状态栏，大装配不会看着像死了
+        let poller = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard let self else { continue }
+                guard let raw = try? await self.call(view, body: "return String(window.mayoProgress());", arguments: [:]),
+                      let text = raw as? String,
+                      let info = try? JSONDecoder().decode(ProgressInfo.self, from: Data(text.utf8)) else { continue }
+                self.status = info.text
+            }
+        }
+        defer { poller.cancel() }
+
+        let beginRaw = try await call(
             view,
             body: """
             try {
-                var r = await window.mayoLoadFile(path, tol, mode);
+                var r = await window.mayoBeginBuffer(tol, mode);
                 return (r === undefined || r === null) ? "NULLRESULT" : String(r);
             } catch (e) {
                 return "JSERR " + ((e && e.message) ? e.message : String(e));
             }
             """,
-            arguments: ["path": filePath, "tol": tolerance, "mode": mode]
+            arguments: ["tol": tolerance, "mode": mode]
         )
-
-        // 兜底：读不到就退回分块上传
-        if let text = beginRaw as? String, text.hasPrefix("JSERR") {
-            status = "传输文件…"
-            try await upload(view, base64: data.base64EncodedString())
-            beginRaw = try await call(
-                view,
-                body: """
-                try {
-                    var r = await window.mayoBeginBuffer(tol, mode);
-                    return (r === undefined || r === null) ? "NULLRESULT" : String(r);
-                } catch (e) {
-                    return "JSERR " + ((e && e.message) ? e.message : String(e));
-                }
-                """,
-                arguments: ["tol": tolerance, "mode": mode]
-            )
-        }
 
         guard let beginText = beginRaw as? String, !beginText.isEmpty else {
             let detail = await diagnose(view)
@@ -334,10 +347,14 @@ final class StepMesher: NSObject, ObservableObject {
     /// 在这里会落到返回 Void 的那个重载上，JS 的返回值永远拿不到。
     @MainActor
     private func call(_ view: WKWebView, body: String, arguments: [String: Any]) async throws -> Any {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
-            view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
-                continuation.resume(with: result)
+        do {
+            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
+                view.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+                    continuation.resume(with: result)
+                }
             }
+        } catch {
+            throw StepMeshError.engine("桥接异常：\(error.localizedDescription)")
         }
     }
 

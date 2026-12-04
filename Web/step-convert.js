@@ -14,6 +14,11 @@
   var edgesBase64 = "";
   var normalsBase64 = "";
 
+  window.__progress = { stage: "idle", done: 0, total: 0 };
+  function yieldTask() {
+    return new Promise(function (resolve) { setTimeout(resolve, 0); });
+  }
+
   function base64ToBytes(b64) {
     var bin = atob(b64);
     var out = new Uint8Array(bin.length);
@@ -195,10 +200,13 @@
   }
 
   /// 把若干个实体分别三角化后拼成一份大缓冲，同时记住每个实体在哪一段
-  function buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection) {
+  async function buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection) {
     var positions = [], indices = [], normals = [], edges = [], parts = [];
     var faces = 0, edgeCount = 0;
     for (var s = 0; s < solids.length; s++) {
+      window.__progress = { stage: "mesh", done: s, total: solids.length };
+      // 每个实体之间把主线程交还给 WebKit：进度能刷新，页面也不会被判成卡死
+      await yieldTask();
       var r = extract(oc, solids[s], tolerance, angular);
       if (!r.indices.length) continue;
       faces += r.faces;
@@ -345,16 +353,20 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
     try {
       stage = "boot";
+      window.__progress = { stage: "boot", done: 0, total: 0 };
       var oc = await engine();
 
       stage = "write";
+      window.__progress = { stage: "write", done: 0, total: 0 };
       oc.FS.writeFile("/in.step", inputBytes);
 
       stage = "read";
+      window.__progress = { stage: "read", done: 0, total: 0 };
       var reader = new oc.STEPControl_Reader_1();
       var status = reader.ReadFile("/in.step");
 
       stage = "transfer";
+      window.__progress = { stage: "transfer", done: 0, total: 0 };
       var roots = 0;
       try { roots = reader.NbRootsForTransfer(); } catch (e) { roots = 1; }
       if (!roots) {
@@ -391,7 +403,7 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       var solids = collectSolids(oc, shape);
       if (!solids.length) solids = [shape];
 
-      var result = buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
+      var result = await buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
       var triangles = result.indices.length / 3;
       var retried = false;
 
@@ -401,7 +413,7 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       while (triangles > budget && guard < 4) {
         if (angular < 0.16) angular *= 1.7;
         else tolerance *= 1.6;
-        result = buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
+        result = await buildAll(oc, solids, tolerance, angular, wantEdges, edgeDeflection);
         triangles = result.indices.length / 3;
         retried = true;
         guard++;
@@ -455,6 +467,7 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
       edgesBase64 = "";
       normalsBase64 = "";
       var message = (e && e.message) ? e.message : String(e);
+      window.__mayoErr = message;
       return JSON.stringify({ ok: false, stage: stage, error: message });
     }
   };
@@ -475,8 +488,13 @@ window.mayoBeginBytes = async function (inputBytes, userTolerance, mode) {
   };
 
   // 诊断用：Swift 在失败时问一句，知道脚本/内核到底在不在
+  window.mayoProgress = function () {
+    return JSON.stringify(window.__progress || { stage: "idle", done: 0, total: 0 });
+  };
+
   window.mayoDiagnose = function () {
     return JSON.stringify({
+      progress: window.__progress || null,
       occt: typeof window.OCCT,
       begin: typeof window.mayoBegin,
       page: (typeof location !== "undefined") ? location.href : "",
